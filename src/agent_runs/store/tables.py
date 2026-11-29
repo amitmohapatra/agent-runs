@@ -356,7 +356,9 @@ class ResolutionRow(Base):
     resolved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
-    __table_args__ = (Index("ix_run_resolutions_run", "tenant_id", "run_id", "recorded_at"),)
+    #: led by ``run_id``: retention deletes a run's answers, and the foreign key from each
+    #: deleted run is checked, by ``run_id`` alone; every other statement on it filters both
+    __table_args__ = (Index("ix_run_resolutions_run", "run_id", "tenant_id", "recorded_at"),)
 
 
 class RunEventRow(Base):

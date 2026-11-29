@@ -6,6 +6,15 @@ with which: [docs/versioning.md](docs/versioning.md). Why: [docs/adr/](docs/adr/
 
 ## Unreleased
 
+* **Two index faults fixed (measured on PostgreSQL 16).** The ticker's claim of the next due
+  schedule wrote `enabled IS true`, which PostgreSQL does not read as implying the partial
+  index `ix_schedules_due` (`WHERE enabled`), so every claim scanned every schedule; it now
+  writes `enabled` and reads the index. Retention's delete of an ended run's answers, and the
+  foreign key check of each run it deletes, filter `run_resolutions` by `run_id` alone, which
+  no index led with, so neither could seek by it (measured: the delete read the whole index);
+  `ix_run_resolutions_run` now leads with `run_id` (`run_id, tenant_id, recorded_at`, migration
+  `e5f6a7b8c9d1`: a rebuild of that one index), which serves the statements that used it as
+  before. Nothing for a caller to do.
 * **A time of day the autumn clock change repeats fires once.** A cron with a fixed hour in
   the hour that comes twice (`30 1 * * *` in New York on the first Sunday of November) fired
   on both passes; it now fires on the first only, as cron does. A wildcard hour (`hourly`,
