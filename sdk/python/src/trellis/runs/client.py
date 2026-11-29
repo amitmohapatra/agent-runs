@@ -298,10 +298,10 @@ class RunsClient:
         a caller that rewinds ended runs; it is cleared with the ending otherwise.
 
         ``session`` also writes the conversation's session (:class:`SessionWrite`), keyed by
-        the run's own ``concurrency_key``, in the transaction that ends the run, whatever the
-        ending (a failed, timed-out or cancelled turn writes its session too). The answer's
-        ``session`` (:class:`~trellis.runs.payloads.SessionOutcome`) says whether it was
-        written: a stale ``base_version``, an object not stored, or segments too large leave
+        the run's own ``agent_id`` and ``concurrency_key``, in the transaction that ends the
+        run, whatever the ending (a failed, timed-out or cancelled turn writes its session
+        too). The answer's ``session`` (:class:`~trellis.runs.payloads.SessionOutcome`)
+        says whether it was written: a stale ``base_version``, an object not stored, or segments too large leave
         the session as it is while the run still ends. A run with no ``concurrency_key``
         cannot write one (:class:`ValidationError`, nothing changed). A service older than
         sessions refuses the field: :class:`SessionsUnsupportedError`, nothing changed (the
@@ -331,17 +331,17 @@ class RunsClient:
         return FinishedRun.read(data)
 
     async def get_session(
-        self, key: str, *, tenant: str | None = None
+        self, key: str, *, agent_id: str, tenant: str | None = None
     ) -> ConversationSession | None:
-        """The conversation's session (:class:`ConversationSession`) stored under ``key``
-        (the ``concurrency_key`` its runs share) for the tenant, or ``None`` when there is
-        none yet (or it went with the conversation's last run). A service older than
+        """The session (:class:`ConversationSession`) of agent ``agent_id`` in the
+        conversation ``key`` (the ``concurrency_key`` its runs share) for the tenant, or
+        ``None`` when there is none yet (or it went with the conversation's last run of that
+        agent). Two agents on one conversation each have their own. A service older than
         sessions raises :class:`SessionsUnsupportedError`, never ``None``: "too old" and "no
         session yet" are told apart."""
+        path = f"/v1/sessions/{quote(agent_id, safe='')}/{quote(key, safe='')}"
         try:
-            data = await self._transport.json(
-                "GET", f"/v1/sessions/{quote(key, safe='')}", tenant=tenant
-            )
+            data = await self._transport.json("GET", path, tenant=tenant)
         except NotFoundError as exc:
             if SESSION_MISS in exc.details:
                 return None
