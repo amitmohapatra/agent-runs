@@ -9,7 +9,14 @@ from __future__ import annotations
 import json
 from typing import Annotated, Any, Self
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    model_validator,
+)
 from trellis.contracts.errors import AgentError
 from trellis.contracts.runs import (
     Interrupt,
@@ -19,6 +26,7 @@ from trellis.contracts.runs import (
     RunStart,
     RunStatus,
 )
+from trellis.runs.payloads import SessionOutcome, SessionWrite
 
 from agent_runs.config.constants import (
     DEFAULT_LEASE_SECONDS,
@@ -99,6 +107,15 @@ class RunFinish(BaseModel):
         default=None,
         description="The run's last checkpoint, kept with keep_checkpoint (ignored without).",
     )
+    session: SessionWrite | None = Field(
+        default=None,
+        description="Write the conversation's session (keyed by the run's concurrency_key) in "
+        "the transaction that ends the run, whatever the ending: applied only if the stored "
+        "session is still at base_version (none when 0), its segments (the complete new list, "
+        "every object already stored for the tenant) at most 64 MiB decompressed together. "
+        "Otherwise the run still ends and the answer's session says why. 422 for a run with "
+        "no concurrency_key.",
+    )
 
     @model_validator(mode="after")
     def _is_an_ending(self) -> Self:
@@ -106,6 +123,19 @@ class RunFinish(BaseModel):
             raise ValueError(f"{self.status.value} is not how a run ends")
         RunRecord(run_id="-", tenant_id="-", agent_id="-", status=self.status, error=self.error)
         return self
+
+
+class RunFinished(RunRecord):
+    """The answer to a finish: the run, and, only when the finish carried a ``session``,
+    what was done with it (``SessionOutcome``). A finish that carried none answers the
+    ``RunRecord`` alone, as it always did."""
+
+    session: SessionOutcome | None = Field(
+        default=None,
+        exclude_if=lambda session: session is None,
+        description="Only when the finish carried a session: whether it was written, the "
+        "stored session's version now, and why not.",
+    )
 
 
 class RunCancel(BaseModel):

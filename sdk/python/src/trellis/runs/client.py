@@ -302,11 +302,12 @@ class RunsClient:
         run, whatever the ending (a failed, timed-out or cancelled turn writes its session
         too). The answer's ``session`` (:class:`~trellis.runs.payloads.SessionOutcome`)
         says whether it was written: a stale ``base_version``, an object not stored, or
-        segments too large leave the session as it is while the run still ends. A run with no ``concurrency_key``
-        cannot write one (:class:`ValidationError`, nothing changed). A service older than
-        sessions refuses the field: :class:`SessionsUnsupportedError`, nothing changed (the
-        run is not ended; finish it again without ``session``). Without ``session`` the
-        request is exactly what it always was and the answer's ``session`` is ``None``."""
+        segments too large leave the session as it is while the run still ends. A run with
+        no ``concurrency_key`` cannot write one (:class:`ValidationError`, nothing changed).
+        A service older than sessions refuses the field: :class:`SessionsUnsupportedError`,
+        nothing changed (the run is not ended; finish it again without ``session``). Without
+        ``session`` the request is exactly what it always was and the answer's ``session``
+        is ``None``."""
         body: dict[str, Any] = {"status": status.value, "output": output}
         if error is not None:
             body["error"] = error.model_dump(mode="json")

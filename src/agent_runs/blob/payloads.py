@@ -25,11 +25,23 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from trellis.runs.blob import BlobCorrupt, BlobExists, BlobNotFound, BlobStore, read_whole
-from trellis.runs.payloads import MEDIA_TYPE, PayloadRef, adecode, aencode, ref_of
+from trellis.runs.payloads import (
+    MEDIA_TYPE,
+    PayloadRef,
+    adecode,
+    aencode,
+    decoded_size,
+    ref_of,
+)
 
 from agent_runs.config.constants import ARTIFACT_RETENTION
 from agent_runs.domain.errors import ServiceError, Unavailable
-from agent_runs.store.tables import PayloadBlobRow, RunPayloadRow, WebhookDeliveryRow
+from agent_runs.store.tables import (
+    ConversationSessionRow,
+    PayloadBlobRow,
+    RunPayloadRow,
+    WebhookDeliveryRow,
+)
 
 #: Objects read at once by one :meth:`PayloadStore.get_many` (a resume's segments, a page's
 #: payloads): enough to hide a store's latency, few enough not to flood it.
@@ -44,6 +56,19 @@ _UNREACHABLE = (OSError, gexc.ServerError, gexc.TooManyRequests, gexc.RetryError
 Sessions = async_sessionmaker[AsyncSession]
 #: Where a session carries the payload store its stores read and write through.
 _PAYLOADS: Final = "payloads"
+
+
+#: The most bytes a zstd frame header takes (magic, descriptor, window, dictionary id and the
+#: content size): what :meth:`PayloadStore.decoded_size` reads of an object.
+_FRAME_HEADER: Final = 18
+
+
+def _decoded(data: bytes) -> int | None:
+    """What stored bytes say they decompress to (their header), or ``None`` when they do not."""
+    try:
+        return decoded_size(data)
+    except ValueError:
+        return None
 
 
 class PayloadLost(ServiceError):
@@ -69,7 +94,7 @@ class PayloadStore:
     async def put_encoded(self, tenant_id: str, data: bytes) -> PayloadRef:
         """Store bytes already in the payload format (an uploaded segment); their reference."""
         ref = ref_of(tenant_id, data)
-        await self._register(tenant_id, [ref])
+        await self._register(tenant_id, ref, _decoded(data))
         try:
             await self._blobs.put(ref.ref, data, content_type=MEDIA_TYPE)
         except BlobExists:
@@ -78,17 +103,24 @@ class PayloadStore:
             raise Unavailable("the payload store is unavailable") from exc
         return ref
 
-    async def _register(self, tenant_id: str, refs: Sequence[PayloadRef]) -> None:
-        """Mark the objects as just written, committed before their bytes are: the sweep
-        leaves them for :data:`ORPHAN_AGE`, and a sweep deleting one right now finishes
-        before this returns (the row lock), so the write that follows stores it again."""
+    async def _register(self, tenant_id: str, ref: PayloadRef, decoded: int | None) -> None:
+        """Mark the object as just written, committed before its bytes are: the sweep
+        leaves it for :data:`ORPHAN_AGE`, and a sweep deleting it right now finishes before
+        this returns (the row lock), so the write that follows stores it again. What it
+        decompresses to (``decoded``, from its header) is kept with it."""
         async with self._sessions() as db:
             upsert = insert(PayloadBlobRow).values(
-                [{"key": r.ref, "tenant_id": tenant_id, "size": r.size} for r in refs]
+                key=ref.ref, tenant_id=tenant_id, size=ref.size, decoded_size=decoded
             )
             await db.execute(
                 upsert.on_conflict_do_update(
-                    index_elements=[PayloadBlobRow.key], set_={"touched_at": func.now()}
+                    index_elements=[PayloadBlobRow.key],
+                    set_={
+                        "touched_at": func.now(),
+                        "decoded_size": func.coalesce(
+                            upsert.excluded.decoded_size, PayloadBlobRow.decoded_size
+                        ),
+                    },
                 )
             )
             await db.commit()
@@ -123,6 +155,27 @@ class PayloadStore:
 
         return list(await asyncio.gather(*(one(ref) for ref in refs)))
 
+    async def decoded_size(self, ref: PayloadRef) -> int:
+        """What the object ``ref`` names decompresses to, read from its header alone (the
+        first bytes the store sends): :class:`PayloadLost` when it is missing or says
+        nothing."""
+        head = b""
+        try:
+            chunks = self._blobs.chunks(ref.ref)
+            async for chunk in chunks:
+                head += chunk
+                if len(head) >= _FRAME_HEADER:
+                    break
+            if (close := getattr(chunks, "aclose", None)) is not None:
+                await close()  # stop the read: the header is all it needs
+        except BlobNotFound as exc:
+            raise PayloadLost(f"payload {ref.ref} is missing") from exc
+        except _UNREACHABLE as exc:
+            raise Unavailable("the payload store is unavailable") from exc
+        if (size := _decoded(head)) is None:
+            raise PayloadLost(f"payload {ref.ref} does not say what it decompresses to")
+        return size
+
     async def get_each(self, refs: Iterable[PayloadRef | dict[str, Any]]) -> list[Any]:
         """As :meth:`get_many`, but a missing or corrupt object is its :class:`PayloadLost`,
         in its place: one lost object does not fail the read of the others."""
@@ -139,12 +192,24 @@ class PayloadStore:
 
     # ------------------------------------------------------------------ the sweep
     async def sweep(self, *, now: datetime, limit: int) -> int:
-        """Delete up to ``limit`` objects no run and no webhook delivery refers to, registered
-        more than :data:`ORPHAN_AGE` ago: each object, then its registry row (a failed
-        delete is tried again next time). Returns how many went."""
+        """Delete up to ``limit`` objects no run, no webhook delivery and no conversation
+        session refers to, registered more than :data:`ORPHAN_AGE` ago: each object, then
+        its registry row (a failed delete is tried again next time). Returns how many went.
+
+        A session lists its objects in a JSONB array; "does any session list this key" is
+        ``segments @> [{"ref": key}]``, one probe of ``ix_conversation_sessions_segments``
+        (GIN, ``jsonb_path_ops``) per candidate. The candidates are locked (``FOR UPDATE
+        SKIP LOCKED``), and a finish that lists an object locks its registry row first
+        (``FOR KEY SHARE``): the sweep skips an object a finish is listing, and a finish
+        waits for a sweep deleting one, then finds it gone."""
         linked = select(RunPayloadRow.key).where(RunPayloadRow.key == PayloadBlobRow.key)
         sent = select(WebhookDeliveryRow.delivery_id).where(
             WebhookDeliveryRow.payload_ref["ref"].astext == PayloadBlobRow.key
+        )
+        listed = select(ConversationSessionRow.key).where(
+            ConversationSessionRow.segments.contains(
+                func.jsonb_build_array(func.jsonb_build_object("ref", PayloadBlobRow.key))
+            )
         )
         async with self._sessions() as db:
             keys = (
@@ -154,6 +219,7 @@ class PayloadStore:
                         PayloadBlobRow.touched_at < now - ORPHAN_AGE,
                         ~linked.exists(),
                         ~sent.exists(),
+                        ~listed.exists(),
                     )
                     .order_by(PayloadBlobRow.touched_at)
                     .limit(limit)

@@ -19,7 +19,7 @@ from agent_runs.api.middleware import (
 )
 from agent_runs.api.openapi import TITLE, custom_openapi, operation_id
 from agent_runs.api.ratelimit import TenantRateLimiter
-from agent_runs.api.routers import artifacts, ops, runs, schedules, webhooks
+from agent_runs.api.routers import artifacts, ops, runs, schedules, sessions, webhooks
 from agent_runs.blob import open_blob_store
 from agent_runs.blob.payloads import bind
 from agent_runs.config.settings import Settings, get_settings
@@ -83,6 +83,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(artifacts.router)
     app.include_router(schedules.router)
     app.include_router(webhooks.router)
+    app.include_router(sessions.router)
 
     def openapi() -> dict[str, Any]:
         return custom_openapi(app)

@@ -44,6 +44,7 @@ from trellis.runs import (
     DeliveryRecord,
     DeliveryState,
     EventsAppended,
+    FinishedRun,
     FireResult,
     FiresPerDayError,
     Lease,
@@ -60,6 +61,15 @@ from trellis.runs import (
     WebhookEvent,
 )
 from trellis.runs.errors import BY_CODE
+from trellis.runs.payloads import (
+    SESSION_MISS,
+    ConversationSession,
+    SessionNotWritten,
+    SessionOutcome,
+    SessionWrite,
+    encode,
+    ref_of,
+)
 
 # --------------------------------------------------------------------------- the schemas
 #: the document's component schema, and the model the SDK reads (or sends) it as
@@ -75,6 +85,10 @@ MODELS: dict[str, type[BaseModel]] = {
     "Webhook": Webhook,
     "WebhookCreated": WebhookCreated,
     "DeliveryRecord": DeliveryRecord,
+    "RunFinished": FinishedRun,
+    "ConversationSession": ConversationSession,
+    "SessionWrite": SessionWrite,
+    "SessionOutcome": SessionOutcome,
     # the contracts' models, used as they are
     "RunRecord": RunRecord,
     "RunStart": RunStart,
@@ -91,6 +105,7 @@ ENUMS: dict[str, type[enum.Enum]] = {
     "InterruptReason": InterruptReason,
     "InterruptDecision": InterruptDecision,
     "ErrorCategory": ErrorCategory,
+    "SessionNotWritten": SessionNotWritten,
 }
 
 
@@ -126,6 +141,15 @@ ENTRY = {
     "recorded_at": "2026-10-01T08:00:00Z",
 }
 EVENT = {"type": "STEP_STARTED", "tenant_id": "acme", "run_id": "run_1", "sequence": 0}
+SEGMENT = ref_of("acme", encode({"messages": ["hi"]}))
+SESSION = {
+    "agent_id": "triage",
+    "key": "thread:thr_1",
+    "version": 1,
+    "segments": [SEGMENT.model_dump(mode="json")],
+    "written_by_run": "run_1",
+    "updated_at": "2026-10-01T08:00:00Z",
+}
 #: what agent-runs answers each operation with: status, JSON body (or bytes, or text)
 ANSWERS: dict[str, tuple[int, Any]] = {
     "runs.start": (201, record()),
@@ -137,6 +161,7 @@ ANSWERS: dict[str, tuple[int, Any]] = {
     "runs.cancel": (200, record(status="CANCELLED")),
     "runs.finish": (200, record(status="SUCCESS", output={"po": "PO-17"})),
     "runs.get": (200, record()),
+    "runs.get_session": (200, SESSION),
     "runs.list": (200, []),
     "runs.resolutions": (200, [ENTRY]),
     "runs.append_events": (200, {"appended": 1, "position": 1}),
@@ -232,6 +257,18 @@ async def test_keeping_a_checkpoint_past_the_end_is_what_the_document_describes(
         )
 
 
+async def test_a_turns_session_is_what_the_document_describes(contract: OpenAPI) -> None:
+    """A turn's ending writes its conversation's session, on any ending; the read by key."""
+    service = Service(contract)
+    async with service.client() as runs:
+        write = SessionWrite(base_version=0, segments=[SEGMENT])
+        await runs.finish("run_1", RunStatus.SUCCESS, session=write)
+        failed = AgentError(code="ToolFailed", category=ErrorCategory.TOOL, message="no")
+        await runs.finish("run_1", RunStatus.ERROR, error=failed, session=write)
+        assert await runs.get_session("thread:thr_1", agent_id="triage") is not None
+    assert service.violations == []
+
+
 async def test_every_call_is_what_the_document_describes(contract: OpenAPI) -> None:
     service = Service(contract)
     async with service.client() as runs:
@@ -261,7 +298,10 @@ async def test_every_call_is_what_the_document_describes(contract: OpenAPI) -> N
         await runs.finish("run_1", RunStatus.SUCCESS, output={"po": "PO-17"}, worker_id="w-1")
         failed = AgentError(code="ToolFailed", category=ErrorCategory.TOOL, message="no")
         await runs.finish("run_1", RunStatus.ERROR, error=failed)
-        await runs.get("run_1")
+        assert None not in (
+            await runs.get("run_1"),
+            await runs.get_session("thread:thr_1", agent_id="triage"),
+        )
         await runs.list(
             status=RunStatus.PAUSED,
             assignee="role:procurement",
@@ -317,9 +357,14 @@ async def test_the_error_answers_are_problems_the_document_describes(contract: O
         "runs.get": (404, problem(404, "NOT_FOUND", "no run run_1")),
         "runs.heartbeat": (409, problem(409, "LEASE_LOST", "worker w-1 does not hold run_1")),
         "artifacts.download": (404, problem(404, "NOT_FOUND", "no artifact art_1")),
+        "runs.get_session": (
+            404,
+            problem(404, "NOT_FOUND", "no session", details={SESSION_MISS: "thread:thr_1"}),
+        ),
     }
     async with service.client() as runs:
         assert await runs.get("run_1") is None
+        assert await runs.get_session("thread:thr_1", agent_id="triage") is None
         assert await runs.artifacts.download("art_1") is None
         with pytest.raises(LeaseLostError):
             await runs.heartbeat("run_1", "w-1")

@@ -126,7 +126,8 @@ sections after the table have the bodies and the exact semantics.
 | `POST /v1/runs/{id}/pause` | `{interrupt, checkpoint}`, `?worker_id=` | `200 RunRecord` (`PAUSED`; a repeat answers the stored run) | `404`, `409` not `RUNNING` (`CONFLICT`) or not the lease holder (`LEASE_LOST`), `413`, `422` interrupt of another run |
 | `POST /v1/runs/{id}/resume` | `InterruptResolution` | `200 RunRecord` | `403` the key may not answer this run ([who may](#who-may-answer-a-paused-run)), `404`, `409` not `PAUSED` or another interrupt, `422` another run |
 | `POST /v1/runs/{id}/cancel` | `{reason?, keep_checkpoint?}` | `200 RunRecord` (`CANCELLED`, or `RUNNING` with the cancel asked; a repeat answers the run) | `403` the key may not cancel it, `404`, `409` ended, `422` |
-| `POST /v1/runs/{id}/finish` | `{status, output, error, keep_checkpoint?, checkpoint?}`, `?worker_id=` | `200 RunRecord` (a repeat answers the stored run; a retried `ERROR` answers it `QUEUED`) | `404`, `409` illegal ending (`CONFLICT`) or not the lease holder (`LEASE_LOST`), `422` not an ending, `error` on a non-failure |
+| `POST /v1/runs/{id}/finish` | `{status, output, error, keep_checkpoint?, checkpoint?, session?}`, `?worker_id=` | `200 RunRecord`, plus `session` (`SessionOutcome`) when one was sent (a repeat answers the stored run; a retried `ERROR` answers it `QUEUED`) | `404`, `409` illegal ending (`CONFLICT`) or not the lease holder (`LEASE_LOST`), `422` not an ending, `error` on a non-failure, a `session` for a run with no `concurrency_key` |
+| `GET /v1/sessions/{agent_id}/{key}` | the agent and the conversation's key (percent-encoded) | `200 ConversationSession` | `404` none (`details.session_key`) |
 | `GET /v1/runs/{id}` | | `200 RunRecord` | `404` |
 | `GET /v1/runs/{id}/resolutions` | `?cursor=&limit=` | `200 [ResolutionEntry]` | `404`, `422` |
 | `POST /v1/runs/{id}/events` | `{events: [RunEvent]}` (1–500), `?worker_id=` | `200 {appended, position}` | `404`, `409` not `RUNNING` or leased (`CONFLICT`) or not the lease holder (`LEASE_LOST`), `413`, `422` an event of another run |
@@ -560,6 +561,71 @@ the run as stored (the first `output` and `error`) and changes nothing (no secon
 `run.finished`). A different `status` is `409 CONFLICT` (`409 LEASE_LOST` when a
 `worker_id` was sent); another worker is `409 LEASE_LOST`.
 
+**A turn's ending writes its conversation's session.** With `session`, the finish also
+writes the conversation's session (below) in the same transaction, whatever the ending
+(`SUCCESS`, `PARTIAL`, `ERROR`, `TIMEOUT`, `CANCELLED`, `REJECTED`: a failed or cancelled
+turn records what it had started too):
+
+```json
+{"status": "SUCCESS", "output": {"answer": "…"},
+ "session": {"base_version": 1, "segments": [{"ref": "tenant-shard=041/tenant=acme/blobs/sha256=….json.zst",
+                                              "size": 912, "sha256": "…"}, …]}}
+```
+
+The session is the run's agent's in its conversation: keyed by the run's tenant, `agent_id`
+and `concurrency_key` (two agents on one conversation keep two). `segments` is the complete
+new list (oldest first), stored as given: the service merges nothing. The expected shape is
+a list of one, a whole snapshot uploaded and replaced each turn. It is written only if the stored session is still at `base_version` (no session
+when `0`), every object it lists is stored for the tenant with the size its reference says
+(`POST /v1/runs/{id}/payloads`), and together they decompress to at most 64 MiB
+(`MAX_PAYLOAD_DECODED_BYTES`). Otherwise the run still ends exactly as it would have, the
+session is left as it is, and the answer says why:
+
+```json
+{"run_id": "run_…", "status": "SUCCESS", …,
+ "session": {"written": false, "version": 3, "reason": "stale",
+             "detail": "the write starts from version 1; the session is at version 3: read it again"}}
+```
+
+`reason` is `stale` (another turn wrote first), `too_large`, `unknown_reference`,
+`run_not_ended` (a retried `ERROR` put the run back on the queue) or `already_ended` (the run
+had ended before this finish: a cancel of a run no worker leased, the ticker). A repeat of
+the finish that wrote the session answers it `written` again, with the version it made, even
+after a later run wrote the session (the run keeps what its finish wrote). The key is the run's own
+`concurrency_key`; a run with none cannot write a session (`422`, nothing written). Without
+`session` the request and the answer are exactly what they always were (no `session` field).
+A worker asked to cancel still holds its lease and writes its session on its own
+`CANCELLED` finish.
+
+### `GET /v1/sessions/{agent_id}/{key}` → `200 ConversationSession`
+
+An agent's session in a conversation: one row per tenant, agent and the `concurrency_key`
+the conversation's runs share, holding the references to the session's payload objects (the
+framework's state: messages, tool calls, results), never the bytes.
+
+```json
+{"agent_id": "triage", "key": "thread:t1", "version": 2, "written_by_run": "run_…", "updated_at": "…",
+ "segments": [{"ref": "…", "size": 912, "sha256": "…",
+               "media_type": "application/vnd.trellis.payload+json+zstd"}, …]}
+```
+
+`version` is 1 after the first write and one more after each. Read each segment with
+`GET /v1/payloads/{sha256}` or `POST /v1/payloads/read`. The tenant is the caller's; another
+tenant's session is `404`, like one never written, whose problem's `details` is
+`{"session_key": "<key>"}` (a service older than sessions answers its plain `404`, with no
+`details`: the SDK raises `SessionsUnsupportedError` for it, `None` for a missing session).
+A listed object is never swept as an orphan. A finish that lists an object touches it
+(`payload_blobs.touched_at`) in its own transaction, so a sweep running at that moment
+either skips it or has already deleted it, and then the finish refuses it
+(`unknown_reference`); an object a newer list drops is touched too, and swept a day after it
+was dropped (a reader that read the old list a moment ago can still fetch it). The session
+goes with the agent's last run in the conversation (run retention, below); there is no route
+to delete a conversation's session in this version.
+
+Where the bytes are: the blob store, a GCS bucket (`RUNS__BLOB__BUCKET`), or without one a
+directory (`RUNS__BLOB__ROOT`) on one node or on one volume every process shares, which the
+service refuses outside `dev` and `test`. The row holds only the references.
+
 ### Reads
 
 - `GET /v1/runs/{id}` → `RunRecord`, the full record (input, output, error, checkpoint,
@@ -668,7 +734,10 @@ that cannot be deleted keeps its record for the next tick.
 Runs are kept forever unless the operator sets `RUNS__LIMITS__RETENTION_DAYS`. Then the
 ticker deletes the runs that ended (`SUCCESS`, `PARTIAL`, `ERROR`, `TIMEOUT`, `CANCELLED`,
 `REJECTED`) longer ago than that, with their resolutions and their event log; a run whose
-artifacts are still kept is deleted after them. A deleted run is `404` like any other.
+artifacts are still kept is deleted after them. A deleted run is `404` like any other. When
+an agent's last run in a conversation (that agent, that `concurrency_key`) goes, the agent's
+session there goes in the same transaction (`ix_runs_key` answers whether one is left), and
+its objects are touched, so the sweep deletes them a day later.
 
 ## Schedules
 

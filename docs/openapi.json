@@ -281,6 +281,49 @@
         "title": "Claimed",
         "type": "object"
       },
+      "ConversationSession": {
+        "description": "A conversation's session as agent-runs keeps it: one row per conversation, holding\nreferences to the session's payload objects (its framework state: messages, tool calls,\nresults), never the bytes.\n\nA session is one agent's in one conversation: ``agent_id`` is the agent whose runs write\nit (two agents on one conversation keep two sessions), and ``key`` is the conversation's\nkey, the ``concurrency_key`` its runs share, under the caller's tenant. ``version`` is 1\nafter the first write and one more after each write since. ``segments`` are the\nsession's objects in the order their writer gave them, oldest first (one whole snapshot\nis the expected shape); whoever wrote them reads and applies them (agent-runs never\nlooks inside).\n``written_by_run`` is the run whose finish wrote this version, and ``updated_at`` when.\nRead with ``RunsClient.get_session``; written only by ``RunsClient.finish(...,\nsession=SessionWrite(...))``, in the transaction that ends that run.",
+        "properties": {
+          "agent_id": {
+            "title": "Agent Id",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "segments": {
+            "items": {
+              "$ref": "#/components/schemas/PayloadRef"
+            },
+            "title": "Segments",
+            "type": "array"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          },
+          "written_by_run": {
+            "title": "Written By Run",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_id",
+          "key",
+          "version",
+          "segments",
+          "written_by_run",
+          "updated_at"
+        ],
+        "title": "ConversationSession",
+        "type": "object"
+      },
       "DeliveryRecord": {
         "description": "A delivery in the outbox, as listed: which event it carries to which subscription,\nand how its attempts went.",
         "properties": {
@@ -1671,6 +1714,17 @@
             "description": "What the run produced, at most 1 MiB of compact JSON.",
             "title": "Output"
           },
+          "session": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionWrite"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Write the conversation's session (keyed by the run's concurrency_key) in the transaction that ends the run, whatever the ending: applied only if the stored session is still at base_version (none when 0), its segments (the complete new list, every object already stored for the tenant) at most 64 MiB decompressed together. Otherwise the run still ends and the answer's session says why. 422 for a run with no concurrency_key."
+          },
           "status": {
             "$ref": "#/components/schemas/RunStatus",
             "description": "An ending: SUCCESS, PARTIAL, ERROR, TIMEOUT, CANCELLED or REJECTED."
@@ -1680,6 +1734,301 @@
           "status"
         ],
         "title": "RunFinish",
+        "type": "object"
+      },
+      "RunFinished": {
+        "description": "The answer to a finish: the run, and, only when the finish carried a ``session``,\nwhat was done with it (``SessionOutcome``). A finish that carried none answers the\n``RunRecord`` alone, as it always did.",
+        "properties": {
+          "agent_id": {
+            "description": "Id of the agent that executes the run.",
+            "examples": [
+              "refunds"
+            ],
+            "title": "Agent Id",
+            "type": "string"
+          },
+          "agent_version": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Version of the agent's code that started the run (a release or deploy id), kept for audit and to tell which code a resumed run continues on; None when not known.",
+            "examples": [
+              "2026.10.05-3f2a1c"
+            ],
+            "title": "Agent Version"
+          },
+          "attempt": {
+            "default": 1,
+            "description": "1-based attempt number; one more each time the run resumes or is re-queued after a lapsed lease.",
+            "minimum": 1.0,
+            "title": "Attempt",
+            "type": "integer"
+          },
+          "awaiting": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Interrupt"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The interrupt a PAUSED run waits on, for the same run and tenant; None for any other status."
+          },
+          "checkpoint": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Opaque executor state (resume journal) written with a pause and returned on read and claim; on a final run only when its caller asked the store to keep it. Size bounded by the service.",
+            "title": "Checkpoint"
+          },
+          "concurrency_key": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Runs of the tenant sharing this key run only a few at a time (the run store's limit, one unless its operator says otherwise); the rest wait QUEUED. None: no such limit.",
+            "examples": [
+              "thread:chat-42"
+            ],
+            "title": "Concurrency Key"
+          },
+          "created_at": {
+            "description": "When the run was created (ISO 8601, timezone-aware; UTC unless given).",
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "deadline": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absolute time the run must end by (ISO 8601, timezone-aware); None for no deadline.",
+            "title": "Deadline"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentError"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the run failed. Only an ERROR, TIMEOUT or REJECTED run may carry one, and a record of one without it is valid; refused on any other status."
+          },
+          "idempotency_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Key that makes a retried start return the same run instead of a second one; from_request derives it from the context.",
+            "title": "Idempotency Key"
+          },
+          "input": {
+            "description": "The agent's input, any JSON value, as given.",
+            "title": "Input"
+          },
+          "last_resolution": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InterruptResolution"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How the most recent interrupt was answered; None until one has been."
+          },
+          "metadata": {
+            "additionalProperties": true,
+            "description": "Free-form JSON object kept with the run; the contract never reads it.",
+            "title": "Metadata",
+            "type": "object"
+          },
+          "on_behalf_of": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Principal a scheduled run acts for, fixed when the schedule was made; None for a run somebody started.",
+            "examples": [
+              "user:u1"
+            ],
+            "title": "On Behalf Of"
+          },
+          "output": {
+            "description": "What the agent returned, any JSON value; None until it has returned.",
+            "title": "Output"
+          },
+          "parent_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Run that started this one as a nested agent run; None for a top-level run.",
+            "title": "Parent Run Id"
+          },
+          "placed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Read-only, set by the run store: the run's place among the runs sharing its concurrency_key, the order they run in (an earlier place first, then the lesser run_id): when it was started, or when its latest answer was recorded (a run continued after an answer takes its place again, after the runs that came in while it waited). None for a run with no concurrency_key, and from a store older than this field.",
+            "title": "Placed At"
+          },
+          "priority": {
+            "default": 0,
+            "description": "Claim order among the tenant's queued runs: higher first, then the oldest; -1000 to 1000, default 0.",
+            "examples": [
+              10
+            ],
+            "maximum": 1000.0,
+            "minimum": -1000.0,
+            "title": "Priority",
+            "type": "integer"
+          },
+          "run_id": {
+            "description": "Run id: the caller's context agent_run_id, or 'run_' plus 32 hex characters minted here.",
+            "examples": [
+              "run_4be0643f1d98573b97cdcfd8884e2d4f"
+            ],
+            "title": "Run Id",
+            "type": "string"
+          },
+          "session": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only when the finish carried a session: whether it was written, the stored session's version now, and why not."
+          },
+          "status": {
+            "$ref": "#/components/schemas/RunStatus",
+            "default": "RUNNING",
+            "description": "Where the run is; PAUSED exactly when awaiting is set."
+          },
+          "tenant_id": {
+            "description": "Tenant that owns the run; every read is scoped to it.",
+            "title": "Tenant Id",
+            "type": "string"
+          },
+          "thread_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Conversation thread the run belongs to; None outside one.",
+            "title": "Thread Id"
+          },
+          "timeout_seconds": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Most working time the run may take, in seconds: time RUNNING, across attempts, not time queued or waiting for a person. Past it the run ends TIMEOUT. None: no limit of its own (a service maximum may still apply).",
+            "examples": [
+              600
+            ],
+            "title": "Timeout Seconds"
+          },
+          "updated_at": {
+            "description": "When the record last changed (ISO 8601, timezone-aware; UTC unless given).",
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "user_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "End user the run serves; None when there is none.",
+            "title": "User Id"
+          },
+          "worked_seconds": {
+            "default": 0,
+            "description": "Working time so far, in seconds: time RUNNING across every attempt, what timeout_seconds limits.",
+            "minimum": 0.0,
+            "title": "Worked Seconds",
+            "type": "number"
+          },
+          "workspace_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Workspace within the tenant; None when unused.",
+            "title": "Workspace Id"
+          }
+        },
+        "required": [
+          "tenant_id",
+          "agent_id"
+        ],
+        "title": "RunFinished",
         "type": "object"
       },
       "RunOutcome": {
@@ -2788,6 +3137,89 @@
           }
         },
         "title": "ScheduleUpdate",
+        "type": "object"
+      },
+      "SessionNotWritten": {
+        "description": "Why a finish did not write its session (``SessionOutcome.reason``).\n\n``stale``: the stored session is not at the write's ``base_version`` (another turn wrote\nit first, or one exists when ``base_version`` was 0, or none exists when it was not):\nread it again. ``too_large``: the segments together decompress to more than the service\nkeeps for one session (64 MiB). ``unknown_reference``: a segment names an object that is\nnot stored for this tenant. ``run_not_ended``: the finish did not end the run (a\nretryable ``ERROR`` put it back on the queue), so there was no ending to write with.\n``already_ended``: the run had already ended before this finish (someone else ended it:\na cancel, the ticker; or this is a repeat of a finish whose session did not apply), so\nnothing was written. A repeat of the finish that did write the session answers it\n``written`` again.",
+        "enum": [
+          "stale",
+          "too_large",
+          "unknown_reference",
+          "run_not_ended",
+          "already_ended"
+        ],
+        "title": "SessionNotWritten",
+        "type": "string"
+      },
+      "SessionOutcome": {
+        "description": "What a finish that carried a :class:`SessionWrite` did with it: the finish answer's\n``session`` field (absent from a finish that carried none).\n\n``written``: the session is now this run's write. ``version``: the stored session's\nversion after this finish, written or not (``None``: there is no session); for a repeat\nof the finish that wrote it, the version that write made. ``reason`` and ``detail``: why\nit was not written (``None`` when it was). A repeat of the finish that wrote it answers\n``written`` again, also after a later run has written the session since (the run keeps\nwhat its finish wrote).",
+        "properties": {
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionNotWritten"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          },
+          "written": {
+            "title": "Written",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "written"
+        ],
+        "title": "SessionOutcome",
+        "type": "object"
+      },
+      "SessionWrite": {
+        "additionalProperties": false,
+        "description": "A finish's write of its conversation's session (``RunsClient.finish(...,\nsession=...)``), keyed by the finishing run's own ``agent_id`` and ``concurrency_key``.\n\n``base_version`` is the version the turn started from (``ConversationSession.version``\nas read at the turn's start), 0 when there was no session. ``segments`` is the COMPLETE\nnew list of references, oldest first, replacing the stored one: agent-runs does not\nmerge or understand deltas (a list of one, a whole snapshot replaced each turn, is the\nexpected shape). Each object must already be stored for the tenant (uploaded\nwith ``POST /v1/runs/{run_id}/payloads``, or written by a run), so its bytes are durable\nbefore the row refers to them.\n\nIt rides on EVERY ending a finish reports, whatever its status: ``SUCCESS``, ``PARTIAL``,\n``ERROR``, ``TIMEOUT``, ``CANCELLED`` or ``REJECTED``, written in that ending's own\ntransaction. A turn that failed, timed out or was cancelled writes what it had started and\nthat it did not finish, so the next turn does not start the work again. A worker asked to\ncancel (its heartbeat says ``cancel_requested``) still holds its lease and ends the run\nitself with ``finish(..., RunStatus.CANCELLED, session=...)``: the session rides on that.\n\nThe write applies only if the stored session is still at ``base_version`` (no session\nwhen 0); otherwise the run still ends exactly as it would without it, the session is left\nas it is, and the finish's ``session`` answer (:class:`SessionOutcome`) says why. A finish\nthat finds the run already ended by someone else (a cancel that ended a run no worker\nleased, a ticker's timeout) writes nothing: ``already_ended``.",
+        "properties": {
+          "base_version": {
+            "minimum": 0.0,
+            "title": "Base Version",
+            "type": "integer"
+          },
+          "segments": {
+            "items": {
+              "$ref": "#/components/schemas/PayloadRef"
+            },
+            "maxItems": 1024,
+            "title": "Segments",
+            "type": "array"
+          }
+        },
+        "required": [
+          "base_version",
+          "segments"
+        ],
+        "title": "SessionWrite",
         "type": "object"
       },
       "ToolCall": {
@@ -7687,7 +8119,7 @@
     },
     "/v1/runs/{run_id}/finish": {
       "post": {
-        "description": "End the run: from ``RUNNING`` any ending; from ``QUEUED`` or ``PAUSED`` only\n``CANCELLED`` or ``TIMEOUT`` (cancelling a queued or waiting run). Repeated by the same\ncaller with the same status, it answers the stored run and changes nothing. ``output``\nis at most ``RUNS__SERVICE__MAX_PAYLOAD_BYTES`` (1 MiB) of compact JSON.",
+        "description": "End the run: from ``RUNNING`` any ending; from ``QUEUED`` or ``PAUSED`` only\n``CANCELLED`` or ``TIMEOUT`` (cancelling a queued or waiting run). Repeated by the same\ncaller with the same status, it answers the stored run and changes nothing. ``output``\nis at most ``RUNS__SERVICE__MAX_PAYLOAD_BYTES`` (1 MiB) of compact JSON.\n\nWith ``session``, the conversation's session (keyed by the run's ``concurrency_key``) is\nwritten in the transaction that ends the run, whatever the ending: only if the stored one\nis still at ``session.base_version`` (none when 0), every object it lists already stored\nfor the tenant, at most 64 MiB decompressed together. If it does not apply, the run still\nends exactly as without it and the answer's ``session`` says why (``written: false``,\n``version``, ``reason``). A run with no ``concurrency_key`` cannot write one: 422, nothing\nwritten. Without ``session`` the answer is the run alone, as it always was.",
         "operationId": "runs.finish",
         "parameters": [
           {
@@ -7784,11 +8216,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RunRecord"
+                  "$ref": "#/components/schemas/RunFinished"
                 }
               }
             },
-            "description": "The ended run (or as stored, for a repeat).",
+            "description": "The ended run (or as stored, for a repeat); with `session` only when the finish carried one.",
             "headers": {
               "X-RateLimit-Limit": {
                 "$ref": "#/components/headers/X-RateLimit-Limit"
@@ -8023,7 +8455,7 @@
                 }
               }
             },
-            "description": "VALIDATION: the body, a parameter or a cursor is invalid; details.errors says where.",
+            "description": "VALIDATION: the body is invalid, or it carries a `session` for a run with no `concurrency_key` (nothing is written).",
             "headers": {
               "X-RateLimit-Limit": {
                 "$ref": "#/components/headers/X-RateLimit-Limit"
@@ -12982,6 +13414,332 @@
         "summary": "Fire a schedule now",
         "tags": [
           "schedules"
+        ]
+      }
+    },
+    "/v1/sessions/{agent_id}/{key}": {
+      "get": {
+        "description": "The session of agent ``agent_id`` in the conversation ``key`` (the\n``concurrency_key`` the conversation's runs share), as the last finish of one of that\nagent's runs left it: two agents on one conversation each have their own. Another\ntenant's session is never answered: the tenant is the caller's, as on every route. 404\nwhen there is none, its ``details`` naming the key.",
+        "operationId": "runs.get_session",
+        "parameters": [
+          {
+            "description": "The agent whose runs write the session.",
+            "in": "path",
+            "name": "agent_id",
+            "required": true,
+            "schema": {
+              "description": "The agent whose runs write the session.",
+              "maxLength": 128,
+              "minLength": 1,
+              "title": "Agent Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The conversation's key: the concurrency_key its runs share (percent-encoded; it may hold `/`).",
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "description": "The conversation's key: the concurrency_key its runs share (percent-encoded; it may hold `/`).",
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Key",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The tenant this request acts in. Required with a platform key (one with no tenant of its own), except on a claim, where leaving it out claims from every tenant's queue; a tenant key may send it only with its own tenant (403 otherwise).",
+            "in": "header",
+            "name": "X-Trellis-Tenant",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The tenant this request acts in. Required with a platform key (one with no tenant of its own), except on a claim, where leaving it out claims from every tenant's queue; a tenant key may send it only with its own tenant (403 otherwise).",
+              "title": "X-Trellis-Tenant"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConversationSession"
+                }
+              }
+            },
+            "description": "The session: its version, its segments' references (oldest first), the run whose finish wrote it and when.",
+            "headers": {
+              "X-RateLimit-Limit": {
+                "$ref": "#/components/headers/X-RateLimit-Limit"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/X-RateLimit-Remaining"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "example": {
+                  "code": "VALIDATION",
+                  "detail": "a platform key names the tenant in X-Trellis-Tenant",
+                  "details": {},
+                  "instance": "/v1/sessions/{agent_id}/{key}",
+                  "request_id": "req_01J8ZQ4Y6V9W3X2K7M5N0P1R2S",
+                  "retryable": false,
+                  "status": 400,
+                  "title": "Invalid request",
+                  "type": "urn:trellis:problem:validation"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "VALIDATION: a platform key named no tenant in X-Trellis-Tenant.",
+            "headers": {
+              "X-RateLimit-Limit": {
+                "$ref": "#/components/headers/X-RateLimit-Limit"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/X-RateLimit-Remaining"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "example": {
+                  "code": "AUTHENTICATION",
+                  "detail": "missing X-API-Key",
+                  "details": {},
+                  "instance": "/v1/sessions/{agent_id}/{key}",
+                  "request_id": "req_01J8ZQ4Y6V9W3X2K7M5N0P1R2S",
+                  "retryable": false,
+                  "status": 401,
+                  "title": "Authentication required",
+                  "type": "urn:trellis:problem:authentication"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "AUTHENTICATION: no X-API-Key, or one the key registry does not know.",
+            "headers": {
+              "X-RateLimit-Limit": {
+                "$ref": "#/components/headers/X-RateLimit-Limit"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/X-RateLimit-Remaining"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "example": {
+                  "code": "AUTHORIZATION",
+                  "detail": "X-Trellis-Tenant is not the tenant of this api key",
+                  "details": {},
+                  "instance": "/v1/sessions/{agent_id}/{key}",
+                  "request_id": "req_01J8ZQ4Y6V9W3X2K7M5N0P1R2S",
+                  "retryable": false,
+                  "status": 403,
+                  "title": "Not permitted",
+                  "type": "urn:trellis:problem:authorization"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "AUTHORIZATION: the key registry refuses the key, or the request names a tenant or on_behalf_of the key may not act for.",
+            "headers": {
+              "X-RateLimit-Limit": {
+                "$ref": "#/components/headers/X-RateLimit-Limit"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/X-RateLimit-Remaining"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "example": {
+                  "code": "NOT_FOUND",
+                  "detail": "no run run_01J8",
+                  "details": {},
+                  "instance": "/v1/sessions/{agent_id}/{key}",
+                  "request_id": "req_01J8ZQ4Y6V9W3X2K7M5N0P1R2S",
+                  "retryable": false,
+                  "status": 404,
+                  "title": "Not found",
+                  "type": "urn:trellis:problem:not-found"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "NOT_FOUND: this tenant has no session of the agent under the key (none was written yet, or it went with the agent's last run in the conversation); `details.session_key` holds the key, which tells it from a service with no such route.",
+            "headers": {
+              "X-RateLimit-Limit": {
+                "$ref": "#/components/headers/X-RateLimit-Limit"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/X-RateLimit-Remaining"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "example": {
+                  "code": "VALIDATION",
+                  "detail": "the request is invalid",
+                  "details": {
+                    "errors": [
+                      {
+                        "loc": [
+                          "body",
+                          "agent_id"
+                        ],
+                        "msg": "Field required",
+                        "type": "missing"
+                      }
+                    ]
+                  },
+                  "instance": "/v1/sessions/{agent_id}/{key}",
+                  "request_id": "req_01J8ZQ4Y6V9W3X2K7M5N0P1R2S",
+                  "retryable": false,
+                  "status": 422,
+                  "title": "Invalid request",
+                  "type": "urn:trellis:problem:validation"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "VALIDATION: the body, a parameter or a cursor is invalid; details.errors says where.",
+            "headers": {
+              "X-RateLimit-Limit": {
+                "$ref": "#/components/headers/X-RateLimit-Limit"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/X-RateLimit-Remaining"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "example": {
+                  "code": "RATE_LIMIT",
+                  "detail": "this tenant's request budget is spent",
+                  "details": {},
+                  "instance": "/v1/sessions/{agent_id}/{key}",
+                  "request_id": "req_01J8ZQ4Y6V9W3X2K7M5N0P1R2S",
+                  "retryable": true,
+                  "status": 429,
+                  "title": "Too many requests",
+                  "type": "urn:trellis:problem:rate-limit"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "RATE_LIMIT: the tenant's request budget is spent; retry after Retry-After seconds.",
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-RateLimit-Limit": {
+                "$ref": "#/components/headers/X-RateLimit-Limit"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/X-RateLimit-Remaining"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "example": {
+                  "code": "DEPENDENCY_UNAVAILABLE",
+                  "detail": "the database is unavailable",
+                  "details": {},
+                  "instance": "/v1/sessions/{agent_id}/{key}",
+                  "request_id": "req_01J8ZQ4Y6V9W3X2K7M5N0P1R2S",
+                  "retryable": true,
+                  "status": 503,
+                  "title": "A dependency is unavailable",
+                  "type": "urn:trellis:problem:dependency-unavailable"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "DEPENDENCY_UNAVAILABLE: PostgreSQL or the key registry did not answer; retry after Retry-After seconds.",
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-RateLimit-Limit": {
+                "$ref": "#/components/headers/X-RateLimit-Limit"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/X-RateLimit-Remaining"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Read a conversation's session",
+        "tags": [
+          "runs"
         ]
       }
     },

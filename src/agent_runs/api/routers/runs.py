@@ -45,6 +45,7 @@ from agent_runs.domain.runs import (
     RunCreate,
     RunEventEntry,
     RunFinish,
+    RunFinished,
     RunPause,
     RunSummary,
     bounded_payload,
@@ -342,9 +343,17 @@ async def cancel(
 
 @router.post(
     "/{run_id}/finish",
+    response_model=RunFinished,
     summary="End a run",
-    response_description="The ended run (or as stored, for a repeat).",
-    responses=conflict(_LEASE_LOST),
+    response_description="The ended run (or as stored, for a repeat); with `session` only "
+    "when the finish carried one.",
+    responses={
+        **conflict(_LEASE_LOST),
+        422: {
+            "description": "VALIDATION: the body is invalid, or it carries a `session` for a "
+            "run with no `concurrency_key` (nothing is written)."
+        },
+    },
 )
 async def finish(
     run_id: RunId,
@@ -358,7 +367,15 @@ async def finish(
     """End the run: from ``RUNNING`` any ending; from ``QUEUED`` or ``PAUSED`` only
     ``CANCELLED`` or ``TIMEOUT`` (cancelling a queued or waiting run). Repeated by the same
     caller with the same status, it answers the stored run and changes nothing. ``output``
-    is at most ``RUNS__SERVICE__MAX_PAYLOAD_BYTES`` (1 MiB) of compact JSON."""
+    is at most ``RUNS__SERVICE__MAX_PAYLOAD_BYTES`` (1 MiB) of compact JSON.
+
+    With ``session``, the conversation's session (keyed by the run's ``concurrency_key``) is
+    written in the transaction that ends the run, whatever the ending: only if the stored one
+    is still at ``session.base_version`` (none when 0), every object it lists already stored
+    for the tenant, at most 64 MiB decompressed together. If it does not apply, the run still
+    ends exactly as without it and the answer's ``session`` says why (``written: false``,
+    ``version``, ``reason``). A run with no ``concurrency_key`` cannot write one: 422, nothing
+    written. Without ``session`` the answer is the run alone, as it always was."""
     bounded_payload(body.output, name="output", limit=_payload_limit(request))
     run, _ = await store.finish(who.tenant_id, run_id, body, worker_id=worker_id, now=now())
     await db.commit()

@@ -110,6 +110,9 @@ class RunRow(Base):
     #: why the run was cancelled (POST /v1/runs/{run_id}/cancel), and the principal who asked
     cancel_reason: Mapped[str | None] = mapped_column(String(1000))
     cancelled_by: Mapped[str | None] = mapped_column(String(256))
+    #: the version of its conversation's session this run's finish wrote (null: none), so a
+    #: repeat of that finish answers it written whatever was written since
+    session_version: Mapped[int | None] = mapped_column(Integer)
     created_at: Mapped[datetime] = _created()
     updated_at: Mapped[datetime] = _created()
 
@@ -190,6 +193,19 @@ class RunRow(Base):
             "concurrency_key",
             postgresql_where=text(
                 "status IN ('RUNNING', 'QUEUED') AND concurrency_key IS NOT NULL"
+            ),
+        ),
+        # retention: is any run of an agent in a conversation (its concurrency key) left
+        # before its session goes: the paused and ended ones here, the running and queued
+        # ones in ix_runs_concurrency (partial on the other statuses, so a key's line is
+        # never read from this one)
+        Index(
+            "ix_runs_key",
+            "tenant_id",
+            "agent_id",
+            "concurrency_key",
+            postgresql_where=text(
+                "concurrency_key IS NOT NULL AND status NOT IN ('RUNNING', 'QUEUED')"
             ),
         ),
         # the claim: each tenant's runs held by workers (fair share, the per-tenant cap)
@@ -432,6 +448,10 @@ class PayloadBlobRow(Base):
     key: Mapped[str] = mapped_column(String(512), primary_key=True)
     tenant_id: Mapped[str] = mapped_column(String(128))
     size: Mapped[int] = mapped_column(BigInteger)
+    #: what the object decompresses to, read from its header when it is registered (null for
+    #: one registered before it was kept, or whose header does not say): a conversation
+    #: session's bound is a sum of these
+    decoded_size: Mapped[int | None] = mapped_column(BigInteger)
     touched_at: Mapped[datetime] = _created()
 
     __table_args__ = (Index("ix_payload_blobs_touched", "touched_at"),)
@@ -452,3 +472,33 @@ class RunPayloadRow(Base):
     kind: Mapped[str] = mapped_column(String(16), primary_key=True)
 
     __table_args__ = (Index("ix_run_payloads_key", "key"),)
+
+
+class ConversationSessionRow(Base):
+    """An agent's session in a conversation (``trellis.runs.payloads.ConversationSession``):
+    one row per tenant, agent and the ``concurrency_key`` the conversation's runs share,
+    holding the references to the session's payload objects (``segments``, oldest first),
+    never the bytes. Written only in the transaction that ends a run (``RunStore.finish``),
+    at ``version`` 1 and one more on every write; deleted with the agent's last run in the
+    conversation (``RunStore.purge_ended``). The orphan sweep keeps every object a row
+    lists."""
+
+    __tablename__ = "conversation_sessions"
+
+    tenant_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    agent_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    key: Mapped[str] = mapped_column(String(200), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer)
+    segments: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    written_by_run: Mapped[str] = mapped_column(String(64))
+    updated_at: Mapped[datetime] = _created()
+
+    __table_args__ = (
+        # the orphan sweep: does any session list this object (``segments @> [{"ref": k}]``)
+        Index(
+            "ix_conversation_sessions_segments",
+            "segments",
+            postgresql_using="gin",
+            postgresql_ops={"segments": "jsonb_path_ops"},
+        ),
+    )

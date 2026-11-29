@@ -6,6 +6,33 @@ with which: [docs/versioning.md](docs/versioning.md). Why: [docs/adr/](docs/adr/
 
 ## Unreleased
 
+* **A conversation's session, one row per agent in a conversation, written in the finish
+  that ends the turn** ([ADR 0005](docs/adr/0005-one-session-per-conversation.md)).
+  `POST /v1/runs/{id}/finish` takes an optional `session: {base_version, segments}` on any
+  ending: in the same transaction, the session of the run's agent under its
+  `concurrency_key` becomes `segments` (the complete list of `PayloadRef`s, stored as given)
+  at `base_version + 1`, only if it was at `base_version` (no session for 0). Otherwise, or
+  when an object is not stored for the tenant (`unknown_reference`) or the objects together
+  decompress past 64 MiB (`too_large`), the run still ends and the session is left as it
+  is; the answer then carries `session: {written, version, reason, detail}` (only when the
+  finish sent one: without it the answer is byte for byte what it was). A run with no
+  `concurrency_key` cannot write one (`422`). `GET /v1/sessions/{agent_id}/{key}` reads it
+  (`404` with `details.session_key` when there is none). The orphan sweep keeps every object
+  a session lists; a write touches what it lists and what it drops (a day's grace from the
+  drop); run retention deletes a session with the agent's last run in the conversation.
+  SDK: `RunsClient.finish(..., session=SessionWrite(...))` → `FinishedRun` (a `RunRecord`
+  with `.session: SessionOutcome | None`), `RunsClient.get_session(key, agent_id=...)` →
+  `ConversationSession | None`, and `SessionsUnsupportedError` from an older service (its
+  `422` on the field: nothing changed, finish again without it; its plain `404` for the
+  read). Migration `b2c3d4e5f6a8`: the `conversation_sessions` table and its GIN index,
+  `payload_blobs.decoded_size` (kept on every write from now; read from the object's header
+  for one registered before), `agent_runs.session_version`, and `ix_runs_key`. Nothing to do
+  for a caller that sends no session. With `RUNS__LIMITS__CONCURRENCY_PER_KEY` above 1, two
+  turns of one conversation can run at once and the second to end is `stale`.
+* **A filesystem blob write is durable once it returns.** `FilesystemBlobStore` now fsyncs
+  the directory holding the new name after its link, and the parent of every directory the
+  write created: a host crash could otherwise lose the name of an object a committed row
+  refers to. GCS is unaffected. Nothing to do.
 * **A time of day the autumn clock change repeats fires once.** A cron with a fixed hour in
   the hour that comes twice (`30 1 * * *` in New York on the first Sunday of November) fired
   on both passes; it now fires on the first only, as cron does. A wildcard hour (`hourly`,

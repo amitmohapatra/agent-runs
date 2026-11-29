@@ -94,7 +94,7 @@ flowchart LR
 
   contracts[["trellis-contracts<br/>RunRecord · RunStart · Interrupt<br/>InterruptResolution · Schedule<br/>ScheduleSpec · ArtifactRef · RunStatus"]]
   memory["Memory Service<br/>GET /v1/keys/self"]
-  pg[("PostgreSQL<br/>agent_runs · run_resolutions<br/>run_artifacts · agent_schedules<br/>webhooks · webhook_deliveries")]
+  pg[("PostgreSQL<br/>agent_runs · run_resolutions<br/>run_artifacts · agent_schedules<br/>webhooks · webhook_deliveries<br/>conversation_sessions")]
   blob[("Blob storage<br/>RUNS__BLOB__ROOT or GCS bucket")]
   receivers["Webhook receivers<br/>(tenant subscriptions)"]
   migrate["migrate job<br/>alembic upgrade head"]
@@ -141,6 +141,7 @@ flowchart LR
 | Egress guard | `egress.py` `public_addresses`, `pinned`, `require_public` | the SSRF guard: a subscription's host must resolve to public addresses only, checked on create (`422`) and by the sender on every attempt (a refusal is final), unless `Settings.private_webhook_targets`; the sender then connects only to the addresses it checked (`pinned`: the IP in the URL, the host in `Host` and TLS SNI, so the certificate is checked against it), and never follows a redirect |
 | SDK | `sdk/python/src/trellis/runs`: `RunsClient`, `Worker`, `webhooks`, `errors`, `models` | the Python client of every route (method names are the operation ids), the framework-neutral worker loop, the delivery signature; `sdk/python/tests` holds it to 100% line and branch coverage and checks it against `docs/openapi.json` |
 | Blob port | `trellis.runs.blob` (the SDK) `BlobStore`, `read`, `FilesystemBlobStore`; `blob/gcs.py`; `blob/payloads.py` `PayloadStore` (run payloads by reference) | create-only bytes under a key; `put_stream` writes an upload as it arrives (a temporary file, or a bounded spool for GCS), hashing as it goes; `read` verifies SHA-256 and size while streaming |
+| Sessions | `store/sessions.py` `SessionStore`; `api/routers/sessions.py`; `trellis.runs.payloads` `ConversationSession`, `SessionWrite`, `SessionOutcome` | an agent's session in a conversation, one row (`conversation_sessions`, keyed by tenant, agent and `concurrency_key`) holding its objects' references; written only in the finish's transaction, compare-and-set on `version`, touching what it lists and drops against the orphan sweep; read by key; deleted with the agent's last run in the conversation ([ADR 0005](adr/0005-one-session-per-conversation.md)) |
 | Schema | `alembic/versions/*`, `store/tables.py` | migrations are the schema; `tests/test_schema.py` checks the mappings match them; `store/database.py` `connect` refuses a database not at the head revision |
 | Engine | `store/database.py` `connect`, `ping`; `config/settings.py` `DatabaseSettings` | one pool per process for its sessions and a small one for the payload registry (`registry_engine`: a payload is registered while the request writing it may hold a connection and a row lock, so it never waits for a second connection of the sessions' pool), together its share of the container's connection budget (`pool_plan`), each with a pre-ping on checkout, a recycle window, a bounded wait for a connection, a connect timeout and a statement timeout; `ping` is the bounded readiness probe |
 

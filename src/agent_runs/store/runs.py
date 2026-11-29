@@ -31,7 +31,13 @@ from trellis.contracts.runs import (
     RunStatus,
 )
 from trellis.runs.answers import answer_problem, schema_problem
-from trellis.runs.payloads import SEGMENTS, PayloadRef, owned_by
+from trellis.runs.payloads import (
+    SEGMENTS,
+    PayloadRef,
+    SessionNotWritten,
+    SessionOutcome,
+    owned_by,
+)
 
 from agent_runs.answering import require_may_answer, require_may_cancel, require_may_hold
 from agent_runs.blob.payloads import PayloadStore, payloads_of
@@ -62,6 +68,7 @@ from agent_runs.domain.runs import (
     RunCancel,
     RunEventEntry,
     RunFinish,
+    RunFinished,
     RunPause,
     RunSummary,
 )
@@ -69,6 +76,7 @@ from agent_runs.keys import KeyInfo
 from agent_runs.retry import backoff, jittered
 from agent_runs.store.artifacts import ArtifactStore
 from agent_runs.store.paging import Page, page_of
+from agent_runs.store.sessions import SessionStore
 from agent_runs.store.tables import (
     ArtifactRow,
     PayloadBlobRow,
@@ -421,6 +429,18 @@ def _lock_id(*names: str) -> Any:
     return func.hashtextextended("\x1f".join(names), 0)
 
 
+#: Why a finish that put its run back on the queue wrote no session.
+_NOT_ENDED = (
+    SessionNotWritten.RUN_NOT_ENDED,
+    "the finish put the run back on the queue (a retryable ERROR): no ending to write with",
+)
+
+
+def _with_session(record: RunRecord, outcome: SessionOutcome) -> RunFinished:
+    """The finish's answer: the run, and what was done with its session."""
+    return RunFinished.model_validate({**dict(record), "session": outcome})
+
+
 def _counted(error: AgentError | None, retries: int) -> AgentError | None:
     """The error a run ends with, saying how often agent-runs retried the run before it."""
     if error is None or not retries:
@@ -735,26 +755,51 @@ class RunStore:
         A durable run its worker ends ``ERROR`` with a retryable error goes back on the queue
         instead (``_retried``), as the next attempt after a jittered backoff; its
         ``MAX_ERROR_RETRIES``-th such error stands, saying how often the run was retried. A
-        worker's repeat of that finish answers the requeued run."""
+        worker's repeat of that finish answers the requeued run.
+
+        With ``ending.session``, the session of the run's agent in its conversation (its
+        ``concurrency_key``) is written in this same transaction, whatever the ending
+        (``SessionStore.write``: only if it is still at the write's ``base_version``), and
+        the run is answered as a ``RunFinished`` saying what was done with it. A session that
+        does not apply never keeps the run from ending; a run with no key cannot write one
+        (``Unprocessable``, nothing written)."""
         output_ref = await self._put(tenant_id, ending.output)
         kept = (
             await self._checkpoint(tenant_id, ending.checkpoint) if ending.keep_checkpoint else None
         )
         row = await self._locked(tenant_id, run_id, worker_id=None)
+        session = ending.session
+        if session is not None and row.concurrency_key is None:
+            raise Unprocessable(
+                f"run {run_id} has no concurrency_key, the key a conversation's session is kept "
+                "under: it cannot write a session"
+            )
+        sessions = SessionStore(self._session)
+        identity = (tenant_id, row.agent_id, row.concurrency_key or "")
         requeued = (
             ending.status is RunStatus.ERROR
             and worker_id is not None
             and _settled(row, RunStatus.QUEUED, worker_id)
         )
         if _settled(row, ending.status, worker_id) or requeued:
-            return await self._record(row, now), False
+            record = await self._record(row, now)
+            if session is None:
+                return record, False
+            if requeued:
+                outcome = await sessions.refused(identity, *_NOT_ENDED)
+            else:
+                outcome = await sessions.repeated(identity, row.session_version)
+            return _with_session(record, outcome), False
         _fence(row, worker_id)
         if _retried(row, ending):
             row.error_retries += 1
             wait = backoff(ERROR_RETRY_BASE, row.error_retries, cap=ERROR_RETRY_CAP)
             _requeue(row, now, wait=jittered(wait))
             row.settled_by = worker_id
-            return await self._flushed(row, now), True
+            record = await self._flushed(row, now)
+            if session is None:
+                return record, True
+            return _with_session(record, await sessions.refused(identity, *_NOT_ENDED)), True
         _move(row, ending.status, now, keep_checkpoint=ending.keep_checkpoint)
         if kept is not None:
             await self._keep_checkpoint(row, kept)
@@ -763,7 +808,13 @@ class RunStore:
         row.error = _json(_counted(ending.error, row.error_retries))
         row.settled_by = worker_id
         await self._ended([row], now)
-        return await self._flushed(row, now), True
+        record = await self._flushed(row, now)
+        if session is None:
+            return record, True
+        outcome = await sessions.write(identity, run_id, session, now=now)
+        if outcome.written:
+            row.session_version = outcome.version  # written at the commit, with the ending
+        return _with_session(record, outcome), True
 
     # ------------------------------------------------------------------ the queue
     async def claim(
@@ -1189,20 +1240,31 @@ class RunStore:
     async def purge_ended(self, *, before: datetime, limit: int) -> int:
         """Delete the runs that ended before ``before``, with their resolutions and their
         events (``ON DELETE CASCADE``); a run whose artifacts are still kept waits until the
-        artifact sweep has deleted them. Returns how many runs went."""
+        artifact sweep has deleted them. An agent's session in a conversation goes in the same
+        transaction as the last run of that agent with that ``concurrency_key``; the session's
+        objects are then orphans for the sweep. Returns how many runs went."""
         kept = select(ArtifactRow.artifact_id).where(ArtifactRow.run_id == RunRow.run_id)
-        gone = (
-            await self._session.scalars(
-                select(RunRow.run_id)
+        rows = (
+            await self._session.execute(
+                select(RunRow.run_id, RunRow.tenant_id, RunRow.agent_id, RunRow.concurrency_key)
                 .where(RunRow.status.in_(_ENDED), RunRow.updated_at < before, ~kept.exists())
                 .order_by(RunRow.updated_at)
                 .limit(limit)
                 .with_for_update(skip_locked=True)
             )
         ).all()
+        gone = [row.run_id for row in rows]
         if gone:
             await self._session.execute(delete(ResolutionRow).where(ResolutionRow.run_id.in_(gone)))
             await self._session.execute(delete(RunRow).where(RunRow.run_id.in_(gone)))
+            # a conversation whose last run just went takes its session with it
+            await SessionStore(self._session).drop_unused(
+                [
+                    (row.tenant_id, row.agent_id, row.concurrency_key)
+                    for row in rows
+                    if row.concurrency_key
+                ]
+            )
         return len(gone)
 
     async def _swept(self, rows: Sequence[RunRow], now: datetime) -> list[RunRecord]:

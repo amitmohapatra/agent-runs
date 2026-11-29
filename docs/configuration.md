@@ -84,7 +84,7 @@ old names.
 | Variable | Default | Automatic? | Read by | What it does | Example |
 |---|---|---|---|---|---|
 | `RUNS__LIMITS__MAX_RUN_SECONDS` | unset: no platform maximum | yes | API, ticker | the most working time any run may take (time `RUNNING`, across attempts); a run's own `timeout_seconds` may only be shorter | `3600` |
-| `RUNS__LIMITS__CONCURRENCY_PER_KEY` | `1` | yes | API | how many of a tenant's runs sharing a `concurrency_key` may be `RUNNING` at once | `2` |
+| `RUNS__LIMITS__CONCURRENCY_PER_KEY` | `1` | yes | API | how many of a tenant's runs sharing a `concurrency_key` may be `RUNNING` at once. A conversation's session (`POST /v1/runs/{id}/finish` with `session`) expects one turn at a time: above `1`, two turns of one conversation can run at once, and the second to end finds the session moved on (`session.reason: stale`, not written) | `2` |
 | `RUNS__LIMITS__MAX_RUNNING_PER_TENANT` | unset: no cap | yes | API | the most runs one tenant's workers may hold at once; a claim past it is `204`. Fair share between tenants needs no setting | `50` |
 | `RUNS__LIMITS__RETENTION_DAYS` | unset: kept forever | **set it** in production | ticker | days an ended run is kept, with its resolutions, events and payload objects (unset, the store grows with every run) | `90` |
 
