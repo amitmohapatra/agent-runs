@@ -17,6 +17,7 @@ from trellis.contracts.runs import RunStatus
 from agent_runs.domain.runs import ClaimRequest
 from agent_runs.store.runs import RunStore, _after_the_line
 from agent_runs.store.schedules import ScheduleStore
+from agent_runs.store.tables import ResolutionRow
 from tests.conftest import SETTINGS, started
 
 
@@ -165,7 +166,9 @@ async def test_purging_a_run_deletes_its_answers_from_an_index(app, monkeypatch)
             before=now() - timedelta(days=1), limit=1
         )
         (purge,) = [
-            s for s in statements if isinstance(s, Delete) and s.table.name == "run_resolutions"
+            s
+            for s in statements
+            if isinstance(s, Delete) and s.table.description == ResolutionRow.__tablename__
         ]
         plan = await _plan(db, purge, forced=False)
         # an index scan names its table; a bitmap one's heap scan does
