@@ -2,9 +2,10 @@
 
 Retention deletes an ended run's answers by ``run_id`` alone, and the foreign key from each run
 it deletes is checked by ``run_id`` alone. ``ix_run_resolutions_run`` led with ``tenant_id``, so
-both scanned all of ``run_resolutions``: once per batch for the delete, once per deleted run for
-the check. It now leads with ``run_id``. Every other statement on it filters ``tenant_id`` and
-``run_id`` alike (a run's place, the resolutions listing), so it serves them as before.
+neither could seek by ``run_id`` (measured: the delete read the whole index, once per batch; the
+check runs once per deleted run). It now leads with ``run_id``. Every other statement on it
+filters ``tenant_id`` and ``run_id`` alike (a run's place, the resolutions listing), so it
+serves them as before.
 
 Revision ID: e5f6a7b8c9d1
 Revises: a1b2c3d4e5f7
