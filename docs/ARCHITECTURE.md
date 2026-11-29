@@ -858,7 +858,7 @@ after the last row returned. The indexes each serve one query:
 | `ix_runs_leased` | `agent_runs (tenant_id, agent_id) WHERE status = 'RUNNING' AND lease_owner IS NOT NULL` | `RunStore.claim`: what each tenant's workers hold (fair share, the cap) |
 | `ix_runs_ended` | `agent_runs (updated_at) WHERE status IN (the endings)` | `RunStore.purge_ended` |
 | `run_events` primary key | `run_events (run_id, position)` | `RunStore.events`, the stream |
-| `ix_run_resolutions_run` | `run_resolutions (tenant_id, run_id, recorded_at)` | `GET /v1/runs/{id}/resolutions` |
+| `ix_run_resolutions_run` | `run_resolutions (run_id, tenant_id, recorded_at)` | `GET /v1/runs/{id}/resolutions`; a run's place (`RunStore.claim`, the key line); `RunStore.purge_ended` and the foreign key check of each deleted run, by `run_id` alone |
 | `ix_run_artifacts_expiry` | `run_artifacts (expires_at) WHERE expires_at IS NOT NULL` | `ArtifactStore.expired` |
 | `ix_schedules_tenant_created` | `agent_schedules (tenant_id, created_at)` | `GET /v1/schedules`, newest first |
 | `ix_schedules_due` | `agent_schedules (next_fire_at) WHERE enabled` | `ScheduleStore.claim_due` |

@@ -29,6 +29,12 @@ def _columns(conn: psycopg.Connection, table: str) -> dict[str, bool]:
     return dict(rows.fetchall())
 
 
+def _index(conn: psycopg.Connection, name: str) -> str:
+    row = conn.execute("SELECT indexdef FROM pg_indexes WHERE indexname = %s", (name,)).fetchone()
+    assert row is not None, name
+    return row[0]
+
+
 def _tables(conn: psycopg.Connection) -> set[str]:
     rows = conn.execute("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
     return {name for (name,) in rows}
@@ -61,9 +67,13 @@ def test_the_chain_applies_to_an_empty_database_and_back(empty: psycopg.Connecti
         assert not inline & _columns(empty, table).keys()
     resolutions = _columns(empty, "run_resolutions")
     assert not resolutions["interrupt_ref"] and not resolutions["resolution_ref"]
+    # a run's answers are found by its run_id alone (retention's delete, the foreign key)
+    assert _index(empty, "ix_run_resolutions_run").endswith("(run_id, tenant_id, recorded_at)")
 
     command.downgrade(config, "-1")
+    assert _index(empty, "ix_run_resolutions_run").endswith("(tenant_id, run_id, recorded_at)")
     command.upgrade(config, "head")
+    assert _index(empty, "ix_run_resolutions_run").endswith("(run_id, tenant_id, recorded_at)")
     command.downgrade(config, "base")
     assert _tables(empty) == {"alembic_version"}
     command.upgrade(config, "head")

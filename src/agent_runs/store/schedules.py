@@ -318,7 +318,9 @@ class ScheduleStore:
         row = await self._session.scalar(
             select(ScheduleRow)
             .where(
-                ScheduleRow.enabled.is_(True),
+                # ``enabled``, not ``enabled IS true``: only the plain column implies
+                # ``ix_schedules_due``'s ``WHERE enabled``, so the claim reads that index
+                ScheduleRow.enabled,
                 ScheduleRow.next_fire_at <= now,
                 or_(ScheduleRow.retry_after.is_(None), ScheduleRow.retry_after <= now),
             )
