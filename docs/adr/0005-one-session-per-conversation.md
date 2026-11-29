@@ -31,10 +31,11 @@ then could be disk".
 - **Read by key**, `GET /v1/sessions/{agent_id}/{key}` (the caller's tenant): the row or a
   404 that names the key, which tells "none yet" from a service with no such route.
 - **Kept by the orphan sweep while listed**: one more `NOT EXISTS` (`segments @> [{"ref":
-  key}]`, a GIN `jsonb_path_ops` index). A write touches every object it lists and every
-  one it drops, in its own transaction: a concurrent sweep skips a listed object or has
-  deleted it first (then the write refuses it), and a dropped one has a day's grace from
-  the drop. **Deleted with the agent's last run in the conversation** by run retention, in
+  key}]`, a GIN `jsonb_path_ops` index). A write updates the `touched_at` of every object
+  it lists and every one it drops, in its own transaction (an update, not a lock alone, so
+  a sweep that read its candidates before the commit re-checks the row and finds it young):
+  a concurrent sweep skips a listed object or has deleted it first (then the write refuses
+  it), and a dropped one has a day's grace from the drop. **Deleted with the agent's last run in the conversation** by run retention, in
   the same transaction.
 
 ## Consequences

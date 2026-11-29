@@ -199,9 +199,12 @@ class PayloadStore:
         A session lists its objects in a JSONB array; "does any session list this key" is
         ``segments @> [{"ref": key}]``, one probe of ``ix_conversation_sessions_segments``
         (GIN, ``jsonb_path_ops``) per candidate. The candidates are locked (``FOR UPDATE
-        SKIP LOCKED``), and a finish that lists an object locks its registry row first
-        (``FOR KEY SHARE``): the sweep skips an object a finish is listing, and a finish
-        waits for a sweep deleting one, then finds it gone."""
+        SKIP LOCKED``). A finish that lists an object updates its registry row's
+        ``touched_at`` in its own transaction (``store.sessions``): while that is not
+        committed the row is locked and the sweep skips it; once committed, a sweep that read
+        its candidates earlier re-checks the updated row before locking it and finds it
+        young; and a finish whose update waits for a sweep already deleting the row finds it
+        gone, and refuses the object."""
         linked = select(RunPayloadRow.key).where(RunPayloadRow.key == PayloadBlobRow.key)
         sent = select(WebhookDeliveryRow.delivery_id).where(
             WebhookDeliveryRow.payload_ref["ref"].astext == PayloadBlobRow.key

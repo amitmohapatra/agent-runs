@@ -614,9 +614,10 @@ framework's state: messages, tool calls, results), never the bytes.
 tenant's session is `404`, like one never written, whose problem's `details` is
 `{"session_key": "<key>"}` (a service older than sessions answers its plain `404`, with no
 `details`: the SDK raises `SessionsUnsupportedError` for it, `None` for a missing session).
-A listed object is never swept as an orphan. A finish that lists an object touches it
-(`payload_blobs.touched_at`) in its own transaction, so a sweep running at that moment
-either skips it or has already deleted it, and then the finish refuses it
+A listed object is never swept as an orphan. A finish that lists an object updates its
+`payload_blobs.touched_at` in its own transaction (an update, not a lock alone), so a sweep
+running at that moment either skips it, re-checks it and finds it young, or has already
+deleted it, and then the finish refuses it
 (`unknown_reference`); an object a newer list drops is touched too, and swept a day after it
 was dropped (a reader that read the old list a moment ago can still fetch it). The session
 goes with the agent's last run in the conversation (run retention, below); there is no route

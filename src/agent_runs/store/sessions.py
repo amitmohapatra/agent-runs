@@ -12,9 +12,11 @@ with it.
 
 The orphan sweep (``PayloadStore.sweep``) deletes an object no row refers to once its
 ``touched_at`` is a day old. A write therefore touches, in its own transaction, every object
-it lists (a real row update: a sweep that read its candidates before this commits re-checks
-the row it would lock and finds it young; one holding the row first deletes it, and the write
-then finds it gone and refuses it), and every object the new list drops (a day's grace from
+it lists, by updating its ``touched_at`` (a real row update, not a lock alone: while the
+write is not committed the sweep skips the locked row; once it is, a sweep that read its
+candidates earlier re-checks the updated row before locking it and finds it young; a sweep
+already deleting the row holds it first, and the write's update then finds it gone and
+refuses the object), and every object the new list drops (a day's grace from
 the moment it stops being referenced, for a reader still fetching the list it read).
 """
 
