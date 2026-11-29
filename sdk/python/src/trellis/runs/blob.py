@@ -112,10 +112,30 @@ async def read_whole(store: BlobStore, key: str, *, sha256: str, size: int) -> b
     return data
 
 
+def _made_dirs(directory: Path) -> list[Path]:
+    """Create ``directory`` and its missing parents; the ones it created, outermost first."""
+    missing = [d for d in (directory, *directory.parents) if not d.exists()]
+    directory.mkdir(parents=True, exist_ok=True)
+    return missing[::-1]
+
+
+def _sync_dirs(directory: Path, made: list[Path]) -> None:
+    """fsync ``directory`` (a new name is in it) and the parent of each directory in ``made``
+    (each is a new name in its parent), so the names survive a host crash."""
+    for each in dict.fromkeys([*(d.parent for d in made), directory]):
+        fd = os.open(each, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
 class FilesystemBlobStore:
     """The filesystem blob store: ``<root>/<key>``. For one machine, or several sharing a
     volume (agent-runs' API and ticker both need it). Writes are atomic (a temporary file,
-    fsync, a create-only link) and create-only."""
+    fsync, a create-only link) and create-only, and durable once they return: the directory
+    the link is in, and the parent of every directory the write created, are fsynced too, so
+    a host crash cannot lose the name of a blob a committed row refers to."""
 
     def __init__(self, root: Path) -> None:
         self._root = root.resolve()
@@ -134,6 +154,7 @@ class FilesystemBlobStore:
         return StoredBlob(key=key, size=len(data), sha256=sha256_hex(data))
 
     def _write(self, path: Path, data: bytes) -> None:
+        made = _made_dirs(path.parent)
         fh, tmp = self._temporary(path)
         try:
             try:
@@ -141,6 +162,7 @@ class FilesystemBlobStore:
             finally:
                 self._close(fh)
             self._link(tmp, path)
+            _sync_dirs(path.parent, made)
         finally:
             self._discard(tmp)
 
@@ -150,6 +172,7 @@ class FilesystemBlobStore:
         """Each chunk to a temporary file next to the key as it arrives, then fsync and a
         create-only link into place; the temporary file goes whatever happens."""
         path = self._path(key)
+        made = await asyncio.to_thread(_made_dirs, path.parent)
         fh, tmp = await asyncio.to_thread(self._temporary, path)
         digest = hashlib.sha256()
         size = 0
@@ -162,6 +185,7 @@ class FilesystemBlobStore:
             finally:
                 await asyncio.to_thread(self._close, fh)
             await asyncio.to_thread(self._link, tmp, path)
+            await asyncio.to_thread(_sync_dirs, path.parent, made)
         finally:
             await asyncio.to_thread(self._discard, tmp)
         return StoredBlob(key=key, size=size, sha256=digest.hexdigest())

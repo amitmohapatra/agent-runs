@@ -301,8 +301,8 @@ class RunsClient:
         the run's own ``agent_id`` and ``concurrency_key``, in the transaction that ends the
         run, whatever the ending (a failed, timed-out or cancelled turn writes its session
         too). The answer's ``session`` (:class:`~trellis.runs.payloads.SessionOutcome`)
-        says whether it was written: a stale ``base_version``, an object not stored, or segments too large leave
-        the session as it is while the run still ends. A run with no ``concurrency_key``
+        says whether it was written: a stale ``base_version``, an object not stored, or
+        segments too large leave the session as it is while the run still ends. A run with no ``concurrency_key``
         cannot write one (:class:`ValidationError`, nothing changed). A service older than
         sessions refuses the field: :class:`SessionsUnsupportedError`, nothing changed (the
         run is not ended; finish it again without ``session``). Without ``session`` the

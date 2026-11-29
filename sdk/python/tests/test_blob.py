@@ -90,3 +90,36 @@ def test_the_filesystem_store_refuses_keys_that_leave_its_root(tmp_path: Path) -
     for key in ("../escape", "a//b", "", "a/./b"):
         with pytest.raises(ValueError, match="invalid blob key"):
             store._path(key)
+
+
+async def test_a_write_is_durable_its_directories_fsynced_after_the_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A crash cannot be staged here; what can be checked is the order of what is made
+    durable: the file before its link, then the directory holding the new name, and the
+    parent of every directory the write created (each a new name too)."""
+    synced: list[Path] = []
+    fsync = os.fsync
+
+    def record(fd: int) -> None:
+        synced.append(Path(os.readlink(f"/proc/self/fd/{fd}")))
+        fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", record)
+    store = FilesystemBlobStore(tmp_path / "root")
+    (tmp_path / "root").mkdir()
+    await store.put("a/b/one", b"1", content_type="text/plain")
+    root = (tmp_path / "root").resolve()
+    file_synced, *dirs = synced
+    assert file_synced.name.startswith(".tmp-"), "the bytes first, before the link"
+    assert dirs == [root, root / "a", root / "a" / "b"]
+    synced.clear()
+    await store.put("a/b/two", b"2", content_type="text/plain")
+    assert synced[1:] == [root / "a" / "b"], "nothing new but the name: its directory alone"
+    synced.clear()
+
+    async def body() -> AsyncIterator[bytes]:
+        yield b"3"
+
+    await store.put_stream("a/c/three", body(), content_type="text/plain")
+    assert synced[1:] == [root / "a", root / "a" / "c"]
