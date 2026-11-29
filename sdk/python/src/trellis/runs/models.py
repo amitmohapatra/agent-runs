@@ -26,6 +26,7 @@ from trellis.contracts.runs import (
     RunStatus,
     Schedule,
 )
+from trellis.runs.payloads import SessionOutcome
 
 
 class RunSummary(BaseModel):
@@ -64,6 +65,15 @@ class Lease(BaseModel):
     expires_at: datetime
     remaining_seconds: float | None = None
     cancel_requested: bool = False
+
+
+class FinishedRun(RunRecord):
+    """The answer to a finish (``RunsClient.finish``): the run, a ``RunRecord`` like any other,
+    and ``session``, what the finish did with the :class:`~trellis.runs.payloads.SessionWrite`
+    it carried (:class:`~trellis.runs.payloads.SessionOutcome`); ``None`` for a finish that
+    carried none."""
+
+    session: SessionOutcome | None = None
 
 
 class Claimed(BaseModel):

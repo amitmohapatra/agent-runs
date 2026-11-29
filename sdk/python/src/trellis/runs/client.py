@@ -23,6 +23,7 @@ from __future__ import annotations
 import os
 from collections.abc import AsyncIterator, Sequence
 from typing import Any, Final, Self
+from urllib.parse import quote
 
 import httpx
 from trellis.contracts.errors import AgentError
@@ -45,16 +46,26 @@ from trellis.runs._transport import (
     worker_params,
 )
 from trellis.runs.artifacts import ArtifactsAPI
-from trellis.runs.errors import ConflictError, DependencyUnavailableError, LeaseLostError
+from trellis.runs.errors import (
+    ConflictError,
+    DependencyUnavailableError,
+    LeaseLostError,
+    NotFoundError,
+    RunsError,
+    SessionsUnsupportedError,
+    ValidationError,
+)
 from trellis.runs.models import (
     Claimed,
     EventsAppended,
+    FinishedRun,
     Lease,
     Page,
     ResolutionEntry,
     RunEventEntry,
     RunSummary,
 )
+from trellis.runs.payloads import SESSION_MISS, ConversationSession, SessionWrite
 from trellis.runs.schedules import SchedulesAPI
 from trellis.runs.webhooks import WebhooksAPI
 
@@ -66,6 +77,27 @@ ENV_API_KEY: Final = "TRELLIS_API_KEY"
 DEFAULT_URL: Final = "http://localhost:8090"
 #: A lease's length when the caller names none: the service's default.
 LEASE_SECONDS: Final = 60
+
+
+def _refused_the_session_field(error: RunsError) -> bool:
+    """Did a finish's 422 refuse ``session`` as a field the service does not know (a service
+    older than sessions forbids unknown fields)?"""
+    return any(
+        isinstance(problem, dict)
+        and problem.get("type") == "extra_forbidden"
+        and list(problem.get("loc") or [])[-1:] == ["session"]
+        for problem in error.details.get("errors") or []
+    )
+
+
+def _unsupported(error: RunsError, what: str) -> SessionsUnsupportedError:
+    return SessionsUnsupportedError(
+        f"agent-runs {what} (it is older than 0.5.0): {error.message}",
+        code="SESSIONS_UNSUPPORTED",
+        status=error.status,
+        request_id=error.request_id,
+        details=error.details,
+    )
 
 
 class RunsClient:
@@ -258,11 +290,23 @@ class RunsClient:
         tenant: str | None = None,
         keep_checkpoint: bool = False,
         checkpoint: dict[str, Any] | None = None,
-    ) -> RunRecord:
+        session: SessionWrite | None = None,
+    ) -> FinishedRun:
         """End the run with ``status`` (an ending). The same finish repeated answers the
         stored run. ``worker_id`` fences the write to the lease holder. ``keep_checkpoint``
         keeps the run's checkpoint past its end — ``checkpoint``, its last, when given — for
-        a caller that rewinds ended runs; it is cleared with the ending otherwise."""
+        a caller that rewinds ended runs; it is cleared with the ending otherwise.
+
+        ``session`` also writes the conversation's session (:class:`SessionWrite`), keyed by
+        the run's own ``concurrency_key``, in the transaction that ends the run, whatever the
+        ending (a failed, timed-out or cancelled turn writes its session too). The answer's
+        ``session`` (:class:`~trellis.runs.payloads.SessionOutcome`) says whether it was
+        written: a stale ``base_version``, an object not stored, or segments too large leave
+        the session as it is while the run still ends. A run with no ``concurrency_key``
+        cannot write one (:class:`ValidationError`, nothing changed). A service older than
+        sessions refuses the field: :class:`SessionsUnsupportedError`, nothing changed (the
+        run is not ended; finish it again without ``session``). Without ``session`` the
+        request is exactly what it always was and the answer's ``session`` is ``None``."""
         body: dict[str, Any] = {"status": status.value, "output": output}
         if error is not None:
             body["error"] = error.model_dump(mode="json")
@@ -270,14 +314,39 @@ class RunsClient:
             body["keep_checkpoint"] = True
             if checkpoint is not None:
                 body["checkpoint"] = checkpoint
-        data = await self._transport.json(
-            "POST",
-            f"/v1/runs/{run_id}/finish",
-            tenant=tenant,
-            json=body,
-            params=worker_params(worker_id),
-        )
-        return RunRecord.read(data)
+        if session is not None:
+            body["session"] = session.model_dump(mode="json")
+        try:
+            data = await self._transport.json(
+                "POST",
+                f"/v1/runs/{run_id}/finish",
+                tenant=tenant,
+                json=body,
+                params=worker_params(worker_id),
+            )
+        except ValidationError as exc:
+            if session is not None and _refused_the_session_field(exc):
+                raise _unsupported(exc, "does not know conversation sessions") from exc
+            raise
+        return FinishedRun.read(data)
+
+    async def get_session(
+        self, key: str, *, tenant: str | None = None
+    ) -> ConversationSession | None:
+        """The conversation's session (:class:`ConversationSession`) stored under ``key``
+        (the ``concurrency_key`` its runs share) for the tenant, or ``None`` when there is
+        none yet (or it went with the conversation's last run). A service older than
+        sessions raises :class:`SessionsUnsupportedError`, never ``None``: "too old" and "no
+        session yet" are told apart."""
+        try:
+            data = await self._transport.json(
+                "GET", f"/v1/sessions/{quote(key, safe='')}", tenant=tenant
+            )
+        except NotFoundError as exc:
+            if SESSION_MISS in exc.details:
+                return None
+            raise _unsupported(exc, "has no conversation sessions") from exc
+        return ConversationSession.model_validate(data)
 
     async def get(self, run_id: str, *, tenant: str | None = None) -> RunRecord | None:
         """The full record (input, output, error, checkpoint), or None when there is none."""

@@ -16,6 +16,7 @@ from trellis.runs.errors import (
     RateLimitedError,
     RunsError,
     ScheduleLimitError,
+    SessionsUnsupportedError,
     ValidationError,
 )
 from trellis.runs.models import (
@@ -23,6 +24,7 @@ from trellis.runs.models import (
     DeliveryRecord,
     DeliveryState,
     EventsAppended,
+    FinishedRun,
     FireResult,
     Lease,
     Page,
@@ -36,6 +38,13 @@ from trellis.runs.models import (
     WebhookData,
     WebhookDelivery,
     WebhookEvent,
+)
+from trellis.runs.payloads import (
+    ConversationSession,
+    PayloadRef,
+    SessionNotWritten,
+    SessionOutcome,
+    SessionWrite,
 )
 from trellis.runs.schedules import SchedulesAPI
 from trellis.runs.webhooks import WebhooksAPI, parse_delivery, sign, verify_signature
@@ -51,10 +60,12 @@ __all__ = [
     "CadenceTooFrequentError",
     "Claimed",
     "ConflictError",
+    "ConversationSession",
     "DeliveryRecord",
     "DeliveryState",
     "DependencyUnavailableError",
     "EventsAppended",
+    "FinishedRun",
     "FireResult",
     "FiresPerDayError",
     "Job",
@@ -62,6 +73,7 @@ __all__ = [
     "LeaseLostError",
     "NotFoundError",
     "Page",
+    "PayloadRef",
     "PayloadTooLargeError",
     "RateLimitedError",
     "ResolutionEntry",
@@ -73,6 +85,10 @@ __all__ = [
     "SchedulePolicy",
     "ScheduleUpdate",
     "SchedulesAPI",
+    "SessionNotWritten",
+    "SessionOutcome",
+    "SessionWrite",
+    "SessionsUnsupportedError",
     "ValidationError",
     "Webhook",
     "WebhookCreated",

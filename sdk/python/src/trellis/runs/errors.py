@@ -105,6 +105,15 @@ class RateLimitedError(RunsError):
     """429: the tenant's request budget is spent for now; ``retry_after`` says how long."""
 
 
+class SessionsUnsupportedError(RunsError):
+    """The service is older than conversation sessions (agent-runs before 0.5.0): raised by
+    ``RunsClient.get_session`` when the service has no such route (a 404 that is not a missing
+    session's), and by ``RunsClient.finish(..., session=...)`` when the service refused the
+    unknown ``session`` field (its 422). Such a finish changed nothing: the run is still as it
+    was, so finish it again without ``session``. Never retryable as is; ``code`` is
+    ``SESSIONS_UNSUPPORTED`` and ``status`` the service's answer."""
+
+
 class DependencyUnavailableError(RunsError):
     """503 (or 502, 504, or no response at all): the service or what it needs could not
     answer. Retryable unless the problem says otherwise."""
