@@ -15,9 +15,11 @@ with which: [docs/versioning.md](docs/versioning.md). Why: [docs/adr/](docs/adr/
   `ix_runs_user_or_on_behalf_of` (`tenant_id, COALESCE(user_id, on_behalf_of), created_at`):
   measured on 50,000 runs over 500 users, one user's page of 50 read 44,950 other users' rows
   through `ix_runs_tenant_created` (5.8 ms); it now reads its 50 (0.4 ms).
-  *Migration:* `alembic upgrade head` (`f7a8b9c0d1e2`: one index; built without
-  `CONCURRENTLY`, so writes to `agent_runs` wait while it builds, 57 ms at 50,000 runs;
-  `downgrade` drops it).
+  *Migration:* `alembic upgrade head` (`f7a8b9c0d1e2`: one index, built `CONCURRENTLY` in an
+  autocommit block, so writes to `agent_runs` go on while it builds; an INVALID index a failed
+  build left is dropped and built again; `downgrade` drops it, also concurrently). A plain
+  `CREATE INDEX` queued a SHARE lock that every later write waited behind: tested, a write
+  that came while the build waited for an earlier writer timed out; it now goes through.
 * **Two index faults fixed (measured on PostgreSQL 16).** The ticker's claim of the next due
   schedule wrote `enabled IS true`, which PostgreSQL does not read as implying the partial
   index `ix_schedules_due` (`WHERE enabled`), so every claim scanned every schedule; it now

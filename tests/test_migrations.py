@@ -3,6 +3,9 @@ stored by reference only, so head has no inline payload column."""
 
 from __future__ import annotations
 
+import threading
+import time
+
 import psycopg
 import pytest
 from alembic.config import Config
@@ -91,3 +94,65 @@ def test_the_chain_applies_to_an_empty_database_and_back(empty: psycopg.Connecti
     assert _tables(empty) == {"alembic_version"}
     command.upgrade(config, "head")
     assert not INLINE["agent_runs"] & _columns(empty, "agent_runs").keys()
+
+
+def _waiting_on_a_lock(watcher: psycopg.Connection, query: str) -> bool:
+    row = watcher.execute(
+        "SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query ILIKE %s",
+        (f"%{query}%",),
+    ).fetchone()
+    return row is not None
+
+
+def test_the_user_index_is_built_without_holding_writes(empty: psycopg.Connection) -> None:
+    """ix_runs_user_or_on_behalf_of is built on a table that is being written to: while the
+    build waits for a writer already there, a write that comes after it still goes through.
+    A plain CREATE INDEX queues a SHARE lock that every later write waits behind, so on a large
+    table writes stop for the whole build."""
+    config = Config(str(ALEMBIC_INI))
+    command.upgrade(config, "e5f6a7b8c9d1")
+    url = ADMIN_URL.rsplit("/", 1)[0] + f"/{EMPTY}"
+    failed: list[BaseException] = []
+
+    def build() -> None:
+        try:
+            command.upgrade(config, "f7a8b9c0d1e2")
+        except BaseException as error:  # surfaced below, not swallowed
+            failed.append(error)
+
+    with psycopg.connect(url) as earlier:
+        earlier.execute("LOCK TABLE agent_runs IN ROW EXCLUSIVE MODE")  # a writer still open
+        builder = threading.Thread(target=build)
+        builder.start()
+        try:
+            deadline = time.monotonic() + 10
+            while not _waiting_on_a_lock(empty, "CREATE INDEX"):
+                assert time.monotonic() < deadline, "the build never waited for the writer"
+                time.sleep(0.05)
+            with psycopg.connect(url) as later:
+                later.execute("SET lock_timeout = '2s'")
+                later.execute("LOCK TABLE agent_runs IN ROW EXCLUSIVE MODE")  # a later write
+        finally:
+            earlier.rollback()
+            builder.join(timeout=30)
+    assert not failed, failed
+    assert _index(empty, USER_RUNS).endswith(USER_RUNS_COLUMNS)
+
+
+def test_an_invalid_user_index_left_by_a_failed_build_is_built_again(
+    empty: psycopg.Connection,
+) -> None:
+    """A concurrent build that fails or is cancelled leaves an INVALID index of the same name,
+    which IF NOT EXISTS would keep: the upgrade drops it and builds a valid one."""
+    config = Config(str(ALEMBIC_INI))
+    command.upgrade(config, "e5f6a7b8c9d1")
+    empty.execute(f"CREATE INDEX {USER_RUNS} ON agent_runs (tenant_id)")
+    empty.execute(
+        "UPDATE pg_index SET indisvalid = false WHERE indexrelid = %s::regclass", (USER_RUNS,)
+    )
+    command.upgrade(config, "f7a8b9c0d1e2")
+    valid = empty.execute(
+        "SELECT indisvalid FROM pg_index WHERE indexrelid = %s::regclass", (USER_RUNS,)
+    ).fetchone()
+    assert valid == (True,)
+    assert _index(empty, USER_RUNS).endswith(USER_RUNS_COLUMNS)
