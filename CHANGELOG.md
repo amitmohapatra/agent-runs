@@ -6,6 +6,18 @@ with which: [docs/versioning.md](docs/versioning.md). Why: [docs/adr/](docs/adr/
 
 ## Unreleased
 
+* **`GET /v1/runs?user=` lists one user's runs, their scheduled ones too** (SDK
+  `runs.list(user=)` and `runs.iterate(user=)`). A run is the user's when its `user_id` is
+  theirs, or, with no `user_id` (a scheduled run, which acts `on_behalf_of` its user), when
+  its `on_behalf_of` is. It combines with every other filter and pages as before, within the
+  caller's tenant only; `user=` (empty) matches no one, as `thread_id=` does. `RunSummary` is
+  unchanged. Without it a listing is exactly what it was. A new index serves it,
+  `ix_runs_user_or_on_behalf_of` (`tenant_id, COALESCE(user_id, on_behalf_of), created_at`):
+  measured on 50,000 runs over 500 users, one user's page of 50 read 44,950 other users' rows
+  through `ix_runs_tenant_created` (5.8 ms); it now reads its 50 (0.4 ms).
+  *Migration:* `alembic upgrade head` (`f7a8b9c0d1e2`: one index; built without
+  `CONCURRENTLY`, so writes to `agent_runs` wait while it builds, 57 ms at 50,000 runs;
+  `downgrade` drops it).
 * **Two index faults fixed (measured on PostgreSQL 16).** The ticker's claim of the next due
   schedule wrote `enabled IS true`, which PostgreSQL does not read as implying the partial
   index `ix_schedules_due` (`WHERE enabled`), so every claim scanned every schedule; it now

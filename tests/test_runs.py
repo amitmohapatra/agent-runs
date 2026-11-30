@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from typing import Any
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -13,7 +14,16 @@ from sqlalchemy import text
 from trellis.contracts.runs import RunStart
 
 from agent_runs.store.runs import RunStore
-from tests.conftest import SETTINGS, interrupt, pause, paused, resolution, started
+from tests.conftest import (
+    SETTINGS,
+    interrupt,
+    pause,
+    paused,
+    resolution,
+    scheduled,
+    started,
+)
+from tests.test_pagination import every_page, next_url
 
 
 async def test_a_run_starts_running_and_comes_back_by_id(client) -> None:
@@ -384,6 +394,84 @@ async def test_the_listing_filters_and_pages_newest_first(client) -> None:
     assert ids(running) == [second["run_id"], first["run_id"]]
     inbox = (await client.get("/v1/runs", params={"status": "PAUSED", "assignee": "nobody"})).json()
     assert inbox == []
+
+
+async def test_the_listing_keeps_one_users_runs_their_scheduled_ones_too(client) -> None:
+    """A run is a user's when its ``user_id`` is theirs, or, with no ``user_id`` (a scheduled
+    run), its ``on_behalf_of`` is."""
+
+    async def run(**over: Any) -> str:
+        return (await client.post("/v1/runs", json=started(**over))).json()["run_id"]
+
+    mine = await run(user_id="u1")
+    theirs = await run(user_id="u2")
+    sid = (await client.post("/v1/schedules", json=scheduled(on_behalf_of="u1"))).json()
+    fired = (await client.post(f"/v1/schedules/{sid['schedule_id']}/fire")).json()["run_id"]
+    their_fired = await run(on_behalf_of="u2")
+    nobodys = await run()
+    # the user_id decides when both are set
+    mine_for_them = await run(user_id="u1", on_behalf_of="u2")
+    theirs_for_me = await run(user_id="u2", on_behalf_of="u1")
+
+    def ids(response: Any) -> list[str]:
+        assert response.status_code == 200, response.text
+        return [r["run_id"] for r in response.json()]
+
+    u1 = ids(await client.get("/v1/runs", params={"user": "u1"}))
+    assert u1 == [mine_for_them, fired, mine]
+    u2 = ids(await client.get("/v1/runs", params={"user": "u2"}))
+    assert u2 == [theirs_for_me, their_fired, theirs]
+    assert ids(await client.get("/v1/runs", params={"user": "u3"})) == []
+    # without it, every run, nobody's too, in the order it always had
+    everyone = ids(await client.get("/v1/runs"))
+    assert everyone == [theirs_for_me, mine_for_them, nobodys, their_fired, fired, theirs, mine]
+
+
+async def test_a_users_runs_combine_with_the_other_filters_and_page_exactly(client) -> None:
+    async def run(**over: Any) -> str:
+        return (await client.post("/v1/runs", json=started(**over))).json()["run_id"]
+
+    parent = await run(user_id="u1")
+    child = await run(user_id="u1", parent_run_id=parent)
+    billing = await run(user_id="u1", agent_id="billing")
+    await run(user_id="u2", agent_id="billing")
+    waiting = (await paused(client, user_id="u1"))["run_id"]
+    await paused(client, user_id="u2")
+    scheduled_wait = (await paused(client, on_behalf_of="u1"))["run_id"]
+
+    def ids(pages: list[list[dict[str, Any]]]) -> list[str]:
+        return [r["run_id"] for page in pages for r in page]
+
+    pages = await every_page(client, "/v1/runs?user=u1&limit=2")
+    assert [len(p) for p in pages] == [2, 2, 1]
+    assert ids(pages) == [scheduled_wait, waiting, billing, child, parent]
+    paused_pages = await every_page(client, "/v1/runs?user=u1&status=PAUSED&limit=1")
+    assert ids(paused_pages) == [scheduled_wait, waiting]
+    by_agent = await every_page(client, "/v1/runs?user=u1&agent_id=billing&limit=1")
+    assert ids(by_agent) == [billing]
+    tops = await every_page(client, "/v1/runs?user=u1&top_level=true&limit=2")
+    assert ids(tops) == [scheduled_wait, waiting, billing, parent]
+    # the next page's link carries the user, so a page further on is still only theirs
+    first = await client.get("/v1/runs", params={"user": "u1", "limit": 1})
+    assert "user=u1" in (next_url(first) or "")
+
+
+async def test_a_users_runs_never_include_another_tenants(client, other_tenant) -> None:
+    ours = (await client.post("/v1/runs", json=started(user_id="u1"))).json()["run_id"]
+    other = started(tenant_id="globex", user_id="u1")
+    theirs = (await other_tenant.post("/v1/runs", json=other)).json()["run_id"]
+    acme = (await client.get("/v1/runs", params={"user": "u1"})).json()
+    assert [r["run_id"] for r in acme] == [ours]
+    globex = (await other_tenant.get("/v1/runs", params={"user": "u1"})).json()
+    assert [r["run_id"] for r in globex] == [theirs]
+
+
+async def test_an_empty_user_is_a_value_as_for_the_other_filters(client) -> None:
+    """``user=`` matches a user named "" (nobody), as ``thread_id=`` does: never every run."""
+    await client.post("/v1/runs", json=started(user_id="u1", thread_id="t1"))
+    await client.post("/v1/runs", json=started())
+    assert (await client.get("/v1/runs", params={"thread_id": ""})).json() == []
+    assert (await client.get("/v1/runs", params={"user": ""})).json() == []
 
 
 @pytest.mark.parametrize(

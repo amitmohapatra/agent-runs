@@ -70,6 +70,7 @@ from agent_runs.retry import backoff, jittered
 from agent_runs.store.artifacts import ArtifactStore
 from agent_runs.store.paging import Page, page_of
 from agent_runs.store.tables import (
+    RUN_USER,
     ArtifactRow,
     PayloadBlobRow,
     ResolutionRow,
@@ -1423,6 +1424,7 @@ class RunStore:
         thread_id: str | None = None,
         concurrency_key: str | None = None,
         parent_run_id: str | None = None,
+        user: str | None = None,
         top_level: bool = False,
         limit: int = DEFAULT_PAGE,
         after: Mapping[str, Any] | None = None,
@@ -1432,8 +1434,10 @@ class RunStore:
         both descending: ``created_at`` is written once, so a run never moves between pages).
         ``status=PAUSED`` with ``assignee`` is the inbox of one person or role, served by
         ``ix_runs_inbox``; ``concurrency_key`` with ``status`` ``RUNNING`` or ``QUEUED`` is
-        the key's line, served by ``ix_runs_concurrency``; ``top_level`` keeps only the runs
-        no other run started."""
+        the key's line, served by ``ix_runs_concurrency``; ``user`` keeps the runs whose
+        ``user_id`` is that user, or, with no ``user_id`` (a scheduled run), whose
+        ``on_behalf_of`` is (:data:`RUN_USER`), served by ``ix_runs_user_or_on_behalf_of``;
+        ``top_level`` keeps only the runs no other run started."""
         newest = self._listing(
             tenant_id,
             status=status,
@@ -1442,6 +1446,7 @@ class RunStore:
             thread_id=thread_id,
             concurrency_key=concurrency_key,
             parent_run_id=parent_run_id,
+            user=user,
             top_level=top_level,
             limit=limit,
             after=after,
@@ -1476,6 +1481,7 @@ class RunStore:
         thread_id: str | None = None,
         concurrency_key: str | None = None,
         parent_run_id: str | None = None,
+        user: str | None = None,
         top_level: bool = False,
         limit: int = DEFAULT_PAGE,
         after: Mapping[str, Any] | None = None,
@@ -1494,6 +1500,7 @@ class RunStore:
             RunRow.thread_id: thread_id,
             RunRow.concurrency_key: concurrency_key,
             RunRow.parent_run_id: parent_run_id,
+            RUN_USER: user,
         }
         for column, value in filters.items():
             if value is not None:

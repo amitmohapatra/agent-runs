@@ -18,6 +18,9 @@ INLINE = {
     "agent_runs": {"input", "output", "last_resolution", "checkpoint"},
     "run_resolutions": {"interrupt", "resolution"},
 }
+#: a user's runs: its user_id, else (a scheduled run) its on_behalf_of
+USER_RUNS = "ix_runs_user_or_on_behalf_of"
+USER_RUNS_COLUMNS = "(tenant_id, COALESCE(user_id, on_behalf_of), created_at)"
 
 
 def _columns(conn: psycopg.Connection, table: str) -> dict[str, bool]:
@@ -33,6 +36,11 @@ def _index(conn: psycopg.Connection, name: str) -> str:
     row = conn.execute("SELECT indexdef FROM pg_indexes WHERE indexname = %s", (name,)).fetchone()
     assert row is not None, name
     return row[0]
+
+
+def _indexed(conn: psycopg.Connection, name: str) -> bool:
+    row = conn.execute("SELECT 1 FROM pg_indexes WHERE indexname = %s", (name,)).fetchone()
+    return row is not None
 
 
 def _tables(conn: psycopg.Connection) -> set[str]:
@@ -69,11 +77,16 @@ def test_the_chain_applies_to_an_empty_database_and_back(empty: psycopg.Connecti
     assert not resolutions["interrupt_ref"] and not resolutions["resolution_ref"]
     # a run's answers are found by its run_id alone (retention's delete, the foreign key)
     assert _index(empty, "ix_run_resolutions_run").endswith("(run_id, tenant_id, recorded_at)")
+    assert _index(empty, USER_RUNS).endswith(USER_RUNS_COLUMNS)
 
+    command.downgrade(config, "-1")
+    assert not _indexed(empty, USER_RUNS)
+    assert _index(empty, "ix_run_resolutions_run").endswith("(run_id, tenant_id, recorded_at)")
     command.downgrade(config, "-1")
     assert _index(empty, "ix_run_resolutions_run").endswith("(tenant_id, run_id, recorded_at)")
     command.upgrade(config, "head")
     assert _index(empty, "ix_run_resolutions_run").endswith("(run_id, tenant_id, recorded_at)")
+    assert _index(empty, USER_RUNS).endswith(USER_RUNS_COLUMNS)
     command.downgrade(config, "base")
     assert _tables(empty) == {"alembic_version"}
     command.upgrade(config, "head")

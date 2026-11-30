@@ -293,6 +293,7 @@ class RunsClient:
         thread_id: str | None = None,
         concurrency_key: str | None = None,
         parent_run_id: str | None = None,
+        user: str | None = None,
         top_level: bool = False,
         cursor: str | None = None,
         limit: int = PAGE_LIMIT,
@@ -302,7 +303,8 @@ class RunsClient:
         is the inbox of a person or role; ``top_level=True`` leaves out the runs other runs
         started (a paused sub-agent shows as its parent only); ``concurrency_key`` with
         ``status`` ``RUNNING`` or ``QUEUED`` is that key's line (each run's ``placed_at`` its
-        place in it)."""
+        place in it); ``user`` keeps one user's runs: those whose ``user_id`` is that user,
+        or, with no ``user_id`` (a scheduled run), whose ``on_behalf_of`` is."""
         filters = {
             "status": status.value if status is not None else None,
             "assignee": assignee,
@@ -310,6 +312,7 @@ class RunsClient:
             "thread_id": thread_id,
             "concurrency_key": concurrency_key,
             "parent_run_id": parent_run_id,
+            "user": user,
             "top_level": "true" if top_level else None,
             "cursor": cursor,
         }
@@ -330,6 +333,7 @@ class RunsClient:
         thread_id: str | None = None,
         concurrency_key: str | None = None,
         parent_run_id: str | None = None,
+        user: str | None = None,
         top_level: bool = False,
         limit: int = PAGE_LIMIT,
         tenant: str | None = None,
@@ -347,6 +351,7 @@ class RunsClient:
                 thread_id=thread_id,
                 concurrency_key=concurrency_key,
                 parent_run_id=parent_run_id,
+                user=user,
                 top_level=top_level,
                 cursor=cursor,
                 limit=limit,

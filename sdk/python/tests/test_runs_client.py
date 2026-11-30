@@ -279,6 +279,7 @@ async def test_list_sends_the_filters_and_reads_the_next_cursor(runs: RunsClient
         thread_id="thr_1",
         concurrency_key="thread:thr_1",
         parent_run_id="run_0",
+        user="user_ada",
         top_level=True,
         cursor="c1",
         limit=2,
@@ -293,10 +294,19 @@ async def test_list_sends_the_filters_and_reads_the_next_cursor(runs: RunsClient
         "thread_id": "thr_1",
         "concurrency_key": "thread:thr_1",
         "parent_run_id": "run_0",
+        "user": "user_ada",
         "top_level": "true",
         "cursor": "c1",
         "limit": "2",
     }
+
+
+@respx.mock
+async def test_an_empty_user_is_sent_not_dropped(runs: RunsClient) -> None:
+    """``user=""`` asks for the runs of a user named "" (none), never for every user's."""
+    route = respx.get(f"{URL}/v1/runs").respond(200, json=[])
+    await runs.list(user="")
+    assert dict(sent(route).url.params) == {"user": "", "limit": "50"}
 
 
 @respx.mock
@@ -317,10 +327,15 @@ async def test_iterate_follows_the_pages_to_the_end(runs: RunsClient) -> None:
     seen = [
         s.run_id
         async for s in runs.iterate(
-            status=RunStatus.PAUSED, concurrency_key="thread:t", top_level=True, limit=1
+            status=RunStatus.PAUSED,
+            concurrency_key="thread:t",
+            user="user_ada",
+            top_level=True,
+            limit=1,
         )
     ]
     assert seen == ["run_1", "run_2"]
+    assert [call.request.url.params["user"] for call in route.calls] == ["user_ada"] * 2
     assert route.calls[1].request.url.params["concurrency_key"] == "thread:t"
     assert route.calls[1].request.url.params["cursor"] == "c2"
     assert route.calls[1].request.url.params["status"] == "PAUSED"
