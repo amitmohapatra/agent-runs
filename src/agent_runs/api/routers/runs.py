@@ -561,6 +561,13 @@ async def listing(
     parent_run_id: Annotated[
         str | None, Query(description="Only the child runs of this run.")
     ] = None,
+    user: Annotated[
+        str | None,
+        Query(
+            description="Only this user's runs: those whose user_id is this user, or, with no "
+            "user_id (a scheduled run), whose on_behalf_of is."
+        ),
+    ] = None,
     top_level: Annotated[
         bool,
         Query(
@@ -582,6 +589,7 @@ async def listing(
         thread_id=thread_id,
         concurrency_key=concurrency_key,
         parent_run_id=parent_run_id,
+        user=user,
         top_level=top_level,
         limit=limit,
         after=decode_cursor(cursor, fields=_RUNS_CURSOR),

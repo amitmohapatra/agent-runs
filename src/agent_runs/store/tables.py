@@ -202,6 +202,13 @@ class RunRow(Base):
     )
 
 
+#: Whose run it is: the user it serves, else (a scheduled run, which serves nobody present)
+#: the person it acts for. The listing's ``user`` filter is this expression, and the index
+#: below holds a tenant's runs by it, newest first.
+RUN_USER = func.coalesce(RunRow.user_id, RunRow.on_behalf_of)
+Index("ix_runs_user_or_on_behalf_of", RunRow.tenant_id, RUN_USER, RunRow.created_at)
+
+
 class ScheduleRow(Base):
     __tablename__ = "agent_schedules"
 

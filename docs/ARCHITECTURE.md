@@ -847,6 +847,7 @@ after the last row returned. The indexes each serve one query:
 |---|---|---|
 | `ix_runs_tenant_created` | `agent_runs (tenant_id, created_at)` | `GET /v1/runs`, newest first |
 | `ix_runs_parent` | `agent_runs (parent_run_id)` | `GET /v1/runs?parent_run_id=` |
+| `ix_runs_user_or_on_behalf_of` | `agent_runs (tenant_id, COALESCE(user_id, on_behalf_of), created_at)` | `GET /v1/runs?user=`: one user's runs, their scheduled ones (no `user_id`, `on_behalf_of` the user) included |
 | `ix_runs_inbox` | `agent_runs (tenant_id, status, assignee, created_at)` | the inbox, `status=PAUSED&assignee=` |
 | `ix_runs_queue` | `agent_runs (tenant_id, agent_id, priority DESC, queued_at) WHERE status = 'QUEUED'` | `RunStore.claim`: a tenant's claim reads it in claim order and stops at the first run with room |
 | `ix_runs_lease` | `agent_runs (status, lease_expires_at) WHERE lease_expires_at IS NOT NULL` | `RunStore.requeue_lapsed` |

@@ -4343,6 +4343,24 @@
             }
           },
           {
+            "description": "Only this user's runs: those whose user_id is this user, or, with no user_id (a scheduled run), whose on_behalf_of is.",
+            "in": "query",
+            "name": "user",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only this user's runs: those whose user_id is this user, or, with no user_id (a scheduled run), whose on_behalf_of is.",
+              "title": "User"
+            }
+          },
+          {
             "description": "true: only top-level runs (no parent_run_id), so an inbox lists a paused child's parent, not the child too.",
             "in": "query",
             "name": "top_level",
