@@ -4235,20 +4235,23 @@
         "operationId": "runs.list",
         "parameters": [
           {
-            "description": "Only runs in this status.",
+            "description": "Only runs in this status, or in any of several: comma-separated (`status=SUCCESS,ERROR`) or repeated, their union in the same order and pages. An unknown status is refused (422).",
             "in": "query",
             "name": "status",
             "required": false,
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/RunStatus"
+                  "items": {
+                    "$ref": "#/components/schemas/RunStatus"
+                  },
+                  "type": "array"
                 },
                 {
                   "type": "null"
                 }
               ],
-              "description": "Only runs in this status.",
+              "description": "Only runs in this status, or in any of several: comma-separated (`status=SUCCESS,ERROR`) or repeated, their union in the same order and pages. An unknown status is refused (422).",
               "title": "Status"
             }
           },

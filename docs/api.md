@@ -566,10 +566,16 @@ the run as stored (the first `output` and `error`) and changes nothing (no secon
   `worked_seconds` counting the stretch it is running now).
 - `GET /v1/runs?status=&assignee=&agent_id=&thread_id=&concurrency_key=&parent_run_id=&user=&top_level=&cursor=&limit=` →
   `[RunSummary]`, newest first, paged (`Link`; the cursor is `created_at, run_id`, and
-  `created_at` never changes, so a run never moves between pages). The inbox is
+  `created_at` never changes, so a run never moves between pages). `status` is one status, or
+  several comma-separated (`status=SUCCESS,ERROR`; repeating `status` is the same): the runs
+  in any of them, in the same order and pages, with every other filter; an unknown one is
+  `422`. An agent-runs older than this reads `status=SUCCESS,ERROR` as one unknown status and
+  refuses it (`422`, at `["query", "status"]`), which is how a client tells (the SDK raises
+  `StatusesUnsupportedError` and asks one status at a time after); a repeated `status` it
+  would read as its last value alone, so clients send the comma form. The inbox is
   `status=PAUSED&assignee=role:procurement`; `top_level=true` keeps only runs with no
   `parent_run_id`, so a paused sub-agent is not listed next to the parent that waits on it.
-  `concurrency_key=…&status=RUNNING` (or `QUEUED`) is that key's line in the caller's tenant
+  `concurrency_key=…&status=RUNNING` (or `QUEUED`, or `QUEUED,RUNNING`) is that key's line in the caller's tenant
   (`ix_runs_concurrency`), each run's place its `placed_at`. `user=u1` keeps one user's runs:
   those whose `user_id` is `u1`, or, with no `user_id` (a scheduled run, which acts
   `on_behalf_of` its user), whose `on_behalf_of` is (`ix_runs_user_or_on_behalf_of`). It

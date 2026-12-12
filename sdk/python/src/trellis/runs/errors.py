@@ -90,6 +90,13 @@ class ValidationError(RunsError):
     """400, 405 or 422: the request is invalid."""
 
 
+class StatusesUnsupportedError(ValidationError):
+    """422: a listing asked for several statuses of an agent-runs that lists one at a time
+    (older than ``GET /v1/runs?status=A,B``; it refuses the comma-separated form). The client
+    remembers it and refuses the next such listing without asking; list each status on its
+    own. Raised before any run is listed, never a listing of fewer statuses than asked."""
+
+
 class CadenceTooFrequentError(ValidationError):
     """422 ``CADENCE_TOO_FREQUENT``: the cadence fires more often than the deployment's floor.
     ``details``: ``min_interval_seconds`` and the cadence's shortest gap,

@@ -855,7 +855,7 @@ after the last row returned. The indexes each serve one query:
 | `ix_runs_escalation` | `agent_runs (awaiting_deadline) WHERE status = 'PAUSED' AND awaiting_deadline IS NOT NULL` | `RunStore.escalate_overdue` |
 | `ix_runs_deadline` | `agent_runs (deadline) WHERE status IN ('QUEUED', 'RUNNING', 'PAUSED') AND deadline IS NOT NULL` | `RunStore.time_out_past_deadline` |
 | `ix_runs_working` | `agent_runs (running_since) WHERE status = 'RUNNING'` | `RunStore.time_out_overworked` |
-| `ix_runs_concurrency` | `agent_runs (tenant_id, concurrency_key) WHERE status IN ('RUNNING', 'QUEUED') AND concurrency_key IS NOT NULL` | `RunStore.claim`: the runs holding a key; `RunStore._placed`: the latest of a key's running and queued runs; `GET /v1/runs?concurrency_key=&status=RUNNING` (or `QUEUED`): a key's line |
+| `ix_runs_concurrency` | `agent_runs (tenant_id, concurrency_key) WHERE status IN ('RUNNING', 'QUEUED') AND concurrency_key IS NOT NULL` | `RunStore.claim`: the runs holding a key; `RunStore._placed`: the latest of a key's running and queued runs; `GET /v1/runs?concurrency_key=&status=RUNNING` (or `QUEUED`, or both: `QUEUED,RUNNING`): a key's line |
 | `ix_runs_leased` | `agent_runs (tenant_id, agent_id) WHERE status = 'RUNNING' AND lease_owner IS NOT NULL` | `RunStore.claim`: what each tenant's workers hold (fair share, the cap) |
 | `ix_runs_ended` | `agent_runs (updated_at) WHERE status IN (the endings)` | `RunStore.purge_ended` |
 | `run_events` primary key | `run_events (run_id, position)` | `RunStore.events`, the stream |

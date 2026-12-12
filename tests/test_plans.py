@@ -65,11 +65,16 @@ async def test_a_claim_scans_no_table_whole(app, client) -> None:
     assert "Seq Scan" not in plan and "ix_run_resolutions_run" in plan, plan
 
 
-async def test_listing_a_keys_line_reads_the_index_and_each_place_from_its_answers(app) -> None:
-    """SEC-R-11 and ARCH-15: a key's running (or queued) runs are listed from
-    ``ix_runs_concurrency`` — not by walking the tenant's runs newest first, here 4,000 ended
-    turns of the same conversation and others — and each one's ``placed_at`` is read from
-    ``ix_run_resolutions_run``."""
+@pytest.mark.parametrize(
+    "status", [RunStatus.RUNNING, (RunStatus.QUEUED, RunStatus.RUNNING)], ids=["one", "both"]
+)
+async def test_listing_a_keys_line_reads_the_index_and_each_place_from_its_answers(
+    app, status: Any
+) -> None:
+    """SEC-R-11 and ARCH-15: a key's running (or queued, or both in one listing) runs are
+    listed from ``ix_runs_concurrency`` — not by walking the tenant's runs newest first, here
+    4,000 ended turns of the same conversation and others — and each one's ``placed_at`` is
+    read from ``ix_run_resolutions_run``."""
     async with app.state.sessions() as db:
         await db.execute(
             text(
@@ -82,11 +87,24 @@ async def test_listing_a_keys_line_reads_the_index_and_each_place_from_its_answe
         await db.commit()
         await db.execute(text("ANALYZE agent_runs"))
         listing = RunStore(db, SETTINGS.limits)._listing(
-            "acme", status=RunStatus.RUNNING, concurrency_key="thread:1"
+            "acme", status=status, concurrency_key="thread:1"
         )
         plan = await _plan(db, listing)
     assert "ix_runs_concurrency" in plan and "ix_run_resolutions_run" in plan, plan
     assert "Seq Scan" not in plan, plan
+
+
+async def test_a_threads_ended_runs_in_one_listing_read_an_index(app) -> None:
+    """A conversation's earlier turns, every ending in one listing (``status=SUCCESS,ERROR,…``
+    with ``thread_id`` and ``user``), are read from an index, never by scanning the table."""
+    endings = [s for s in RunStatus if s.final]
+    async with app.state.sessions() as db:
+        listing = RunStore(db, SETTINGS.limits)._listing(
+            "acme", status=endings, agent_id="chat", thread_id="t1", user="ada"
+        )
+        plan = await _plan(db, listing)
+    assert "Seq Scan" not in plan and "Index" in plan, plan
+    assert re.search(r"status\)?::text = ANY|status\)? = ANY|status.* IN ", plan), plan
 
 
 async def test_a_tenants_claim_reads_its_queue_in_claim_order_from_the_index(app) -> None:

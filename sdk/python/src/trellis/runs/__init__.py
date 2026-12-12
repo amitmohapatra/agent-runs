@@ -16,6 +16,7 @@ from trellis.runs.errors import (
     RateLimitedError,
     RunsError,
     ScheduleLimitError,
+    StatusesUnsupportedError,
     ValidationError,
 )
 from trellis.runs.models import (
@@ -73,6 +74,7 @@ __all__ = [
     "SchedulePolicy",
     "ScheduleUpdate",
     "SchedulesAPI",
+    "StatusesUnsupportedError",
     "ValidationError",
     "Webhook",
     "WebhookCreated",

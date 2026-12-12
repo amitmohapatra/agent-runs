@@ -21,7 +21,7 @@ needs neither (it names its tenant); a platform key needs one on every call.
 from __future__ import annotations
 
 import os
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Collection, Sequence
 from typing import Any, Final, Self
 
 import httpx
@@ -45,7 +45,13 @@ from trellis.runs._transport import (
     worker_params,
 )
 from trellis.runs.artifacts import ArtifactsAPI
-from trellis.runs.errors import ConflictError, DependencyUnavailableError, LeaseLostError
+from trellis.runs.errors import (
+    ConflictError,
+    DependencyUnavailableError,
+    LeaseLostError,
+    StatusesUnsupportedError,
+    ValidationError,
+)
 from trellis.runs.models import (
     Claimed,
     EventsAppended,
@@ -66,6 +72,34 @@ ENV_API_KEY: Final = "TRELLIS_API_KEY"
 DEFAULT_URL: Final = "http://localhost:8090"
 #: A lease's length when the caller names none: the service's default.
 LEASE_SECONDS: Final = 60
+
+
+#: What :class:`StatusesUnsupportedError` says.
+_ONE_STATUS: Final = (
+    "this agent-runs lists one status at a time (older than several statuses in one "
+    "listing): list each status on its own"
+)
+
+
+def _statuses(status: RunStatus | Collection[RunStatus] | None) -> list[str]:
+    """The statuses a listing asks for, each once, in a fixed order (a request asked again
+    is the same request); none: any status. An empty collection is no listing at all."""
+    if status is None:
+        return []
+    if isinstance(status, RunStatus):
+        return [status.value]
+    if not status:
+        raise ValueError("status: name at least one status, or None for any")
+    return sorted({RunStatus(s).value for s in status})
+
+
+def _refused_status(exc: ValidationError) -> bool:
+    """Whether ``exc`` refuses the ``status`` query itself, as an agent-runs that lists one
+    status at a time refuses several comma-separated: it reads them as one unknown status."""
+    errors = exc.details.get("errors")
+    return isinstance(errors, list) and any(
+        isinstance(e, dict) and e.get("loc") == ["query", "status"] for e in errors
+    )
 
 
 class RunsClient:
@@ -99,6 +133,9 @@ class RunsClient:
         self.schedules = SchedulesAPI(self._transport)
         #: ``webhooks.create`` / ``list`` / ``get`` / ``delete``: the tenant's subscriptions
         self.webhooks = WebhooksAPI(self._transport)
+        #: whether the service lists several statuses at once: ``None`` until a listing of
+        #: several asks it, ``False`` once one was refused (:class:`StatusesUnsupportedError`)
+        self.several_statuses: bool | None = None
 
     # ------------------------------------------------------------------ runs
     async def start(self, start: RunStart, *, queue: bool = False) -> RunRecord:
@@ -287,7 +324,7 @@ class RunsClient:
     async def list(
         self,
         *,
-        status: RunStatus | None = None,
+        status: RunStatus | Collection[RunStatus] | None = None,
         assignee: str | None = None,
         agent_id: str | None = None,
         thread_id: str | None = None,
@@ -304,9 +341,17 @@ class RunsClient:
         started (a paused sub-agent shows as its parent only); ``concurrency_key`` with
         ``status`` ``RUNNING`` or ``QUEUED`` is that key's line (each run's ``placed_at`` its
         place in it); ``user`` keeps one user's runs: those whose ``user_id`` is that user,
-        or, with no ``user_id`` (a scheduled run), whose ``on_behalf_of`` is."""
+        or, with no ``user_id`` (a scheduled run), whose ``on_behalf_of`` is. ``status`` may
+        name several statuses: one listing of the runs in any of them, newest first (sent
+        comma-separated); an agent-runs that lists one status at a time refuses it, and this
+        client then raises :class:`StatusesUnsupportedError`, that time and every time after
+        without asking (:attr:`several_statuses`)."""
+        statuses = _statuses(status)
+        several = len(statuses) > 1
+        if several and self.several_statuses is False:
+            raise StatusesUnsupportedError(_ONE_STATUS, code="VALIDATION", status=422)
         filters = {
-            "status": status.value if status is not None else None,
+            "status": ",".join(statuses) if statuses else None,
             "assignee": assignee,
             "agent_id": agent_id,
             "thread_id": thread_id,
@@ -317,9 +362,19 @@ class RunsClient:
             "cursor": cursor,
         }
         params = {name: value for name, value in filters.items() if value is not None}
-        rows, after = await self._transport.page(
-            "/v1/runs", tenant=tenant, params={**params, "limit": limit}
-        )
+        try:
+            rows, after = await self._transport.page(
+                "/v1/runs", tenant=tenant, params={**params, "limit": limit}
+            )
+        except ValidationError as exc:
+            if several and _refused_status(exc):
+                self.several_statuses = False
+                raise StatusesUnsupportedError(
+                    _ONE_STATUS, code=exc.code, status=exc.status, request_id=exc.request_id
+                ) from exc
+            raise
+        if several:
+            self.several_statuses = True
         return Page[RunSummary](
             items=[RunSummary.model_validate(row) for row in rows], next_cursor=after
         )
@@ -327,7 +382,7 @@ class RunsClient:
     async def iterate(
         self,
         *,
-        status: RunStatus | None = None,
+        status: RunStatus | Collection[RunStatus] | None = None,
         assignee: str | None = None,
         agent_id: str | None = None,
         thread_id: str | None = None,

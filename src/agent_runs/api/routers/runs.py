@@ -9,10 +9,11 @@ import json
 import time
 from collections.abc import AsyncIterator
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Header, Path, Query, Request, Response
 from fastapi.responses import StreamingResponse
+from pydantic import BeforeValidator
 from trellis.contracts.ids import now
 from trellis.contracts.runs import InterruptResolution, RunRecord, RunStatus
 
@@ -507,6 +508,16 @@ _RESOLUTIONS_CURSOR = {"recorded_at": datetime, "resolution_id": str}
 _RUNS_CURSOR = {"created_at": datetime, "run_id": str}
 
 
+def _statuses(values: Any) -> Any:
+    """``status=A,B`` (one value, comma-separated) and ``status=A&status=B`` alike: the
+    statuses each value names. An agent-runs older than several statuses refuses the comma
+    form (it is no status), so a client asks with it and learns which kind it talks to; the
+    repeated form it would read as its last value alone."""
+    if not isinstance(values, list):
+        return values
+    return [part for value in values for part in str(value).split(",")]
+
+
 @router.get(
     "/{run_id}/resolutions",
     summary="List a run's answered interrupts",
@@ -544,7 +555,15 @@ async def listing(
     response: Response,
     store: Runs,
     who: Who,
-    status: Annotated[RunStatus | None, Query(description="Only runs in this status.")] = None,
+    status: Annotated[
+        list[RunStatus] | None,
+        BeforeValidator(_statuses),
+        Query(
+            description="Only runs in this status, or in any of several: comma-separated "
+            "(`status=SUCCESS,ERROR`) or repeated, their union in the same order and pages. "
+            "An unknown status is refused (422)."
+        ),
+    ] = None,
     assignee: Annotated[
         str | None,
         Query(description="Only paused runs assigned to this person or role: an inbox."),
