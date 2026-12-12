@@ -474,11 +474,61 @@ async def test_an_empty_user_is_a_value_as_for_the_other_filters(client) -> None
     assert (await client.get("/v1/runs", params={"user": ""})).json() == []
 
 
+async def test_several_statuses_list_their_union_newest_first_across_pages(client) -> None:
+    """``status=SUCCESS,ERROR`` (or the status repeated) is one listing of the runs in either,
+    in the order and pages of any listing, with every other filter; one status is as before."""
+    error = {"code": "boom", "category": "UNKNOWN", "message": "failed"}
+
+    async def ended(status: str, **over: Any) -> str:
+        run = (await client.post("/v1/runs", json=started(**{"thread_id": "t1", **over}))).json()
+        body = {"status": status, **({"error": error} if status == "ERROR" else {})}
+        finished = await client.post(f"/v1/runs/{run['run_id']}/finish", json=body)
+        assert finished.status_code == 200, finished.text
+        return run["run_id"]
+
+    first = await ended("SUCCESS")
+    failed = await ended("ERROR")
+    await ended("CANCELLED")
+    running = (await client.post("/v1/runs", json=started(thread_id="t1"))).json()["run_id"]
+    await ended("SUCCESS", thread_id="t2")  # another thread's
+    last = await ended("SUCCESS")
+
+    def ids(pages: list[list[dict[str, Any]]]) -> list[str]:
+        return [r["run_id"] for page in pages for r in page]
+
+    union = [last, failed, first]
+    for asked in ("status=SUCCESS,ERROR", "status=SUCCESS&status=ERROR", "status=ERROR,SUCCESS"):
+        pages = await every_page(client, f"/v1/runs?thread_id=t1&{asked}&limit=1")
+        assert ids(pages) == union, asked
+        assert [len(p) for p in pages] == [1, 1, 1], asked
+    whole = (await client.get("/v1/runs?thread_id=t1&status=SUCCESS,ERROR,SUCCESS")).json()
+    assert [r["run_id"] for r in whole] == union  # a status named twice is listed once
+    assert {r["status"] for r in whole} == {"SUCCESS", "ERROR"}
+    # the next page's link carries every status asked
+    first_page = await client.get("/v1/runs?thread_id=t1&status=SUCCESS,ERROR&limit=1")
+    assert "SUCCESS" in (next_url(first_page) or "") and "ERROR" in (next_url(first_page) or "")
+    # one status: as before
+    one = await every_page(client, "/v1/runs?thread_id=t1&status=SUCCESS&limit=1")
+    assert ids(one) == [last, first]
+    lives = (await client.get("/v1/runs?thread_id=t1&status=RUNNING,QUEUED")).json()
+    assert [r["run_id"] for r in lives] == [running]
+
+
 @pytest.mark.parametrize(
-    "params", [{"limit": 0}, {"limit": 501}, {"status": "SLEEPING"}, {"limit": "many"}]
+    "params",
+    [
+        {"limit": 0},
+        {"limit": 501},
+        {"status": "SLEEPING"},
+        {"status": "SUCCESS,SLEEPING"},
+        {"status": "SUCCESS,"},
+        {"status": ["SUCCESS", "SLEEPING"]},
+        {"limit": "many"},
+    ],
 )
 async def test_a_listing_outside_its_bounds_is_refused(client, params) -> None:
-    assert (await client.get("/v1/runs", params=params)).status_code == 422
+    refused = await client.get("/v1/runs", params=params)
+    assert (refused.status_code, refused.json()["code"]) == (422, "VALIDATION")
 
 
 @pytest.mark.parametrize(

@@ -24,6 +24,8 @@ from trellis.runs import (
     LeaseLostError,
     RunsClient,
     RunSummary,
+    StatusesUnsupportedError,
+    ValidationError,
 )
 from trellis.runs.client import DEFAULT_URL
 
@@ -349,6 +351,89 @@ async def test_iterate_stops_after_max_pages(runs: RunsClient) -> None:
     assert len(seen) == 3 and route.call_count == 3
     # by default every run is listed, sub-agents' included
     assert all("top_level" not in call.request.url.params for call in route.calls)
+
+
+@respx.mock
+async def test_several_statuses_are_one_listing_sent_comma_separated(runs: RunsClient) -> None:
+    """Several statuses are one request (``status=A,B``, each once, in a fixed order), on
+    every page; one status in a collection is the single-status request it always was."""
+    route = respx.get(f"{URL}/v1/runs")
+    route.side_effect = [
+        httpx.Response(200, json=[summary("run_1")], headers={"Link": NEXT}),
+        httpx.Response(200, json=[summary("run_2")]),
+        httpx.Response(200, json=[]),
+    ]
+    asked = (RunStatus.SUCCESS, RunStatus.ERROR, RunStatus.CANCELLED, RunStatus.SUCCESS)
+    seen = [s.run_id async for s in runs.iterate(status=asked, thread_id="t", limit=1)]
+    assert seen == ["run_1", "run_2"] and runs.several_statuses is True
+    sent_status = [call.request.url.params.get_list("status") for call in route.calls]
+    assert sent_status == [["CANCELLED,ERROR,SUCCESS"]] * 2
+    await runs.list(status={RunStatus.PAUSED})
+    assert dict(sent(route).url.params) == {"status": "PAUSED", "limit": "50"}
+
+
+async def test_no_status_named_is_no_listing(runs: RunsClient) -> None:
+    """An empty collection is a caller's mistake, never a listing of every status."""
+    with pytest.raises(ValueError, match="at least one status"):
+        await runs.list(status=())
+
+
+@respx.mock
+async def test_an_agent_runs_that_lists_one_status_at_a_time_is_found_out_once(
+    runs: RunsClient,
+) -> None:
+    """An older agent-runs refuses ``status=A,B`` (no such status, at ``["query",
+    "status"]``): :class:`StatusesUnsupportedError`, a validation error, and the next listing
+    of several is refused without asking; one status is still listed."""
+    refusal = problem(
+        422,
+        "VALIDATION",
+        details={
+            "errors": [{"loc": ["query", "status"], "msg": "Input should be", "type": "enum"}]
+        },
+    )
+    route = respx.get(f"{URL}/v1/runs")
+    route.side_effect = [httpx.Response(422, json=refusal), httpx.Response(200, json=[])]
+    several = (RunStatus.RUNNING, RunStatus.PAUSED)
+    with pytest.raises(StatusesUnsupportedError) as raised:
+        await runs.list(status=several)
+    assert isinstance(raised.value, ValidationError) and raised.value.status == 422
+    assert runs.several_statuses is False and route.call_count == 1
+    with pytest.raises(StatusesUnsupportedError):
+        [s async for s in runs.iterate(status=several)]
+    assert route.call_count == 1  # not asked again
+    assert (await runs.list(status=RunStatus.RUNNING)).items == []
+    assert route.call_count == 2
+
+
+@respx.mock
+async def test_another_refusal_of_a_listing_of_several_is_raised_as_it_came(
+    runs: RunsClient,
+) -> None:
+    """A refusal of something else (here the limit) says nothing of statuses: raised as is,
+    and the client still asks for several next time."""
+    refusal = problem(
+        422, "VALIDATION", details={"errors": [{"loc": ["query", "limit"], "msg": "too big"}]}
+    )
+    route = respx.get(f"{URL}/v1/runs").respond(422, json=refusal)
+    for details in (refusal, problem(422, "VALIDATION")):
+        route.respond(422, json=details)
+        with pytest.raises(ValidationError) as raised:
+            await runs.list(status=(RunStatus.RUNNING, RunStatus.QUEUED), limit=9999)
+        assert not isinstance(raised.value, StatusesUnsupportedError)
+    assert runs.several_statuses is None
+
+
+@respx.mock
+async def test_a_refused_single_status_is_raised_as_it_came(runs: RunsClient) -> None:
+    refusal = problem(
+        422, "VALIDATION", details={"errors": [{"loc": ["query", "status"], "msg": "no"}]}
+    )
+    respx.get(f"{URL}/v1/runs").respond(422, json=refusal)
+    with pytest.raises(ValidationError) as raised:
+        await runs.list(status=RunStatus.RUNNING)
+    assert not isinstance(raised.value, StatusesUnsupportedError)
+    assert runs.several_statuses is None
 
 
 @respx.mock

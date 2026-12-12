@@ -1418,7 +1418,7 @@ class RunStore:
         self,
         tenant_id: str,
         *,
-        status: RunStatus | None = None,
+        status: RunStatus | Sequence[RunStatus] | None = None,
         assignee: str | None = None,
         agent_id: str | None = None,
         thread_id: str | None = None,
@@ -1432,9 +1432,11 @@ class RunStore:
         """This tenant's runs, newest first, as summaries (only the summary's columns are
         read, and each keyed run's place), a page at a time (keyset ``created_at, run_id``,
         both descending: ``created_at`` is written once, so a run never moves between pages).
-        ``status=PAUSED`` with ``assignee`` is the inbox of one person or role, served by
-        ``ix_runs_inbox``; ``concurrency_key`` with ``status`` ``RUNNING`` or ``QUEUED`` is
-        the key's line, served by ``ix_runs_concurrency``; ``user`` keeps the runs whose
+        ``status`` keeps the runs in any of its statuses (one, or several: their union, in
+        the same order and pages). ``status=PAUSED`` with ``assignee`` is the inbox of one
+        person or role, served by ``ix_runs_inbox``; ``concurrency_key`` with ``status``
+        ``RUNNING`` or ``QUEUED`` (or both) is the key's line, served by
+        ``ix_runs_concurrency``; ``user`` keeps the runs whose
         ``user_id`` is that user, or, with no ``user_id`` (a scheduled run), whose
         ``on_behalf_of`` is (:data:`RUN_USER`), served by ``ix_runs_user_or_on_behalf_of``;
         ``top_level`` keeps only the runs no other run started."""
@@ -1475,7 +1477,7 @@ class RunStore:
         self,
         tenant_id: str,
         *,
-        status: RunStatus | None = None,
+        status: RunStatus | Sequence[RunStatus] | None = None,
         assignee: str | None = None,
         agent_id: str | None = None,
         thread_id: str | None = None,
@@ -1493,8 +1495,15 @@ class RunStore:
         ).where(RunRow.tenant_id == tenant_id)
         if after is not None:
             query = query.where(tuple_(*order) < (after["created_at"], after["run_id"]))
+        statuses = (
+            [status.value]
+            if isinstance(status, RunStatus)
+            else sorted({s.value for s in status or ()})
+        )
+        if len(statuses) > 1:  # several: the union (``status IN (...)``), the same order
+            query = query.where(RunRow.status.in_(statuses))
         filters: dict[Any, Any] = {
-            RunRow.status: status.value if status else None,
+            RunRow.status: statuses[0] if len(statuses) == 1 else None,
             RunRow.assignee: assignee,
             RunRow.agent_id: agent_id,
             RunRow.thread_id: thread_id,

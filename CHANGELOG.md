@@ -6,6 +6,22 @@ with which: [docs/versioning.md](docs/versioning.md). Why: [docs/adr/](docs/adr/
 
 ## Unreleased
 
+* **`GET /v1/runs?status=A,B` lists the runs in any of several statuses in one listing** (SDK
+  `runs.list(status=(A, B))` and `runs.iterate(status=(A, B))`). Comma-separated, or the
+  parameter repeated; their union, newest first, paged and combined with every other filter
+  as any listing; a status named twice is listed once, an unknown one is `422` as before. One
+  status is exactly the request and the SQL it was (`status = …`); several are `status IN
+  (…)`, served by the same indexes (a key's line, `QUEUED,RUNNING`, still reads
+  `ix_runs_concurrency`). Why: a chat turn of the harness listed its earlier turns once an
+  ending (five listings), a run's open children once a status (two) and its line's queued then
+  running runs (two); each is now one request. *Compatibility:* an agent-runs older than this
+  refuses `status=A,B` (`422 VALIDATION` at `["query", "status"]`: it reads one unknown
+  status), never answering fewer runs than asked; it would read a repeated `status` as its
+  last value alone, which is why the SDK sends the comma form. The SDK then raises
+  `StatusesUnsupportedError` (a `ValidationError`) and, remembering it
+  (`RunsClient.several_statuses` is `False`), raises it again for a listing of several without
+  asking, so a caller lists each status on its own. `RunSummary` is unchanged. No migration.
+
 * **`GET /v1/runs?user=` lists one user's runs, their scheduled ones too** (SDK
   `runs.list(user=)` and `runs.iterate(user=)`). A run is the user's when its `user_id` is
   theirs, or, with no `user_id` (a scheduled run, which acts `on_behalf_of` its user), when
