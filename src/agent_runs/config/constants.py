@@ -97,8 +97,9 @@ MAX_ARTIFACT_BYTES: Final = 50 * 1024 * 1024
 #: service hold what they claim to expand to.
 MAX_PAYLOAD_DECODED_BYTES: Final = 64 * 1024 * 1024
 #: How long a run's artifacts outlive the run: a reviewer can still open what a finished run
-#: asked about; after that the ticker deletes them.
-ARTIFACT_RETENTION: Final = timedelta(days=7)
+#: asked about, and a page built from a kept result can still be reopened and clicked; after
+#: that the ticker deletes them.
+ARTIFACT_RETENTION: Final = timedelta(days=30)
 #: The role of the key (the Memory Service's registry) that may add an artifact to a paused
 #: run: the tenant's service principal (a harness or its UI backend), not a user or admin.
 PAUSED_ARTIFACT_ROLE: Final = "service"

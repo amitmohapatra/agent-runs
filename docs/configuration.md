@@ -72,7 +72,7 @@ Every run payload is in the blob store; the database holds references only.
 | Variable | Default | Automatic? | Read by | What it does | Example |
 |---|---|---|---|---|---|
 | `RUNS__BLOB__BUCKET` | unset: the filesystem store (dev and test only) | **set it** | API, ticker | artifacts go to this GCS bucket exactly when it is set (Application Default Credentials; `STORAGE_EMULATOR_HOST` points the client at an emulator) | `acme-agent-runs-artifacts` |
-| `RUNS__BLOB__RETENTION_DAYS` | `7` | yes | API, ticker | days an ended run's artifacts are kept before the ticker deletes them | `30` |
+| `RUNS__BLOB__RETENTION_DAYS` | `30` | yes | API, ticker | days an ended run's artifacts are kept before the ticker deletes them | `7` |
 | `RUNS__BLOB__ROOT` | `.blob` | yes (dev) | API, ticker | without a bucket, the filesystem store's directory, shared by both processes | `/var/lib/agent-runs/blobs` |
 
 ## Limits (`RUNS__LIMITS__*`)

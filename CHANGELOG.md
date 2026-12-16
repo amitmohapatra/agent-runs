@@ -6,6 +6,13 @@ with which: [docs/versioning.md](docs/versioning.md). Why: [docs/adr/](docs/adr/
 
 ## Unreleased
 
+* **An ended run's artifacts are kept 30 days by default, not 7** (`ARTIFACT_RETENTION`, the
+  default of `RUNS__BLOB__RETENTION_DAYS`). Why: a page built from a run's kept results is
+  reopened and clicked after the run ends, which works only while the stored result exists.
+  *Compatibility:* a deployment that sets `RUNS__BLOB__RETENTION_DAYS` keeps its value; one
+  that does not keeps artifacts longer (more blob storage). An artifact already given its
+  `expires_at` keeps it; runs that end from now on get the new one. No migration.
+
 * **`GET /v1/runs?status=A,B` lists the runs in any of several statuses in one listing** (SDK
   `runs.list(status=(A, B))` and `runs.iterate(status=(A, B))`). Comma-separated, or the
   parameter repeated; their union, newest first, paged and combined with every other filter

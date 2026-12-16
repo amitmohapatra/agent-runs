@@ -200,7 +200,7 @@ What each move does to the row (`_move`, `_requeue`, `RunStore.resume`):
   the worker the time left (`remaining_seconds`).
 - Leaving `PAUSED` clears `awaiting`, `assignee`, `awaiting_deadline`; leaving `QUEUED`
   clears `available_at`; any ending clears `checkpoint` and starts the run's artifacts'
-  retention (`expires_at = now + ARTIFACT_RETENTION`, 7 days).
+  retention (`expires_at = now + ARTIFACT_RETENTION`, 30 days).
 - A requeue (`_requeue`) may hold the run back: `available_at = now + wait`, which the claim
   respects. A lapsed lease waits `LAPSE_RETRY_BASE` (5 s) doubling per lapse up to
   `LAPSE_RETRY_CAP` (1 min); a retried error `ERROR_RETRY_BASE` (10 s) doubling up to
@@ -315,7 +315,7 @@ sequenceDiagram
   W->>A: POST /v1/runs/claim
   A-->>W: 200 Claimed {run with checkpoint and last_resolution, lease}
   W->>A: POST /v1/runs/{id}/finish?worker_id= {status: SUCCESS, output}
-  A->>DB: RUNNING → SUCCESS, checkpoint cleared, artifacts expire in 7 days, then outbox run.finished
+  A->>DB: RUNNING → SUCCESS, checkpoint cleared, artifacts expire in 30 days, then outbox run.finished
   A-->>W: 200 RunRecord (SUCCESS)
 ```
 
@@ -666,7 +666,7 @@ a run's events.
    then removed, rescheduled with backoff, or, given up on, kept as dead (below).
 7. **Dead deliveries.** Deliveries dead for more than `RUNS__WEBHOOKS__DEAD_RETENTION_DAYS`
    (7) are dropped.
-8. **Artifacts.** Artifacts of runs that ended more than `ARTIFACT_RETENTION` (7 days) ago
+8. **Artifacts.** Artifacts of runs that ended more than `ARTIFACT_RETENTION` (30 days) ago
    are deleted: the blob, then the record.
 9. **Run retention.** Only when the operator sets `RUNS__LIMITS__RETENTION_DAYS`: runs that
    ended longer ago are deleted with their resolutions and events, a run with artifacts

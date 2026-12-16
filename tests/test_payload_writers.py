@@ -329,11 +329,11 @@ async def test_compaction_another_ticker_won_changes_nothing(app: Any, client: A
 
 
 # ------------------------------------------------------------------ retention
-def test_artifact_retention_is_a_setting_of_seven_days_by_default(
+def test_artifact_retention_is_a_setting_of_thirty_days_by_default(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert BlobSettings().retention == timedelta(days=7)
-    assert BlobSettings(retention_days=30).retention == timedelta(days=30)
+    assert BlobSettings().retention == timedelta(days=30)
+    assert BlobSettings(retention_days=7).retention == timedelta(days=7)
 
 
 # ------------------------------------------------------------------ reading and saving at scale

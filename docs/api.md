@@ -669,7 +669,7 @@ already deleted.
 ### Retention
 
 When a run ends (`finish`, `cancel`, a `CANCEL` answer, a `TIMEOUT`, `ERROR` after
-`MAX_LEASE_LAPSES`), its artifacts get `expires_at = ended + 7 days` (`ARTIFACT_RETENTION`);
+`MAX_LEASE_LAPSES`), its artifacts get `expires_at = ended + 30 days` (`ARTIFACT_RETENTION`);
 until then they are still readable. The ticker deletes each expired artifact's blob, then its record; a blob
 that cannot be deleted keeps its record for the next tick.
 
